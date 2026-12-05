@@ -111,4 +111,4 @@ jobs:
             echo "::warning::Faltan los secretos SUPABASE_ACCESS_TOKEN y SUPABASE_PROJECT_REF (README, paso 7). No se publicó la función."
             exit 0
           fi
-          supabase functions deploy cartera --project-ref "$SUPABASE_PROJECT_REF" --use-api --no-verify-jwt
+          supabase functions deploy cartera --remote="$SUPABASE_PROJECT_REF" --use-api --no-verify-jwt --yes
