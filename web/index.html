@@ -1,0 +1,387 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="description" content="Decisión semanal, momento de compra y alertas de mi cartera de ETF.">
+<meta name="theme-color" content="#1f5fd6">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Mi cartera">
+<title>Mi cartera</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" type="image/png" href="icons/favicon-64.png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Onest:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;600;700&display=swap">
+<style>
+/* Panel de mi cartera. Diseño original (2026-10-30f) + inicio de sesión, instalación, registro semanal y estado de las fuentes.
+   Concepto: tablero de mando. Arriba la decisión de la semana; luego el "por qué" (mapa fondo × corto plazo + tabla de señales por fondo); después fondos, plazos, eventos y detalles técnicos plegables. */
+:root{
+  --bg:#eef2f5;--surface:#ffffff;--surface-2:#f4f7f9;--ink:#0f1a24;--muted:#5b6977;--line:#dbe2e8;
+  --accent:#1f5fd6;--accent-soft:#e3ecfc;
+  --good:#127a4b;--warn:#a35a00;--bad:#c23a2e;--na:#6f7d89;
+  --good-bg:#e1f3e9;--warn-bg:#fcefd9;--bad-bg:#fbe4e1;--na-bg:#e9eef2;
+  --shadow:0 1px 2px rgba(15,26,36,.06),0 4px 16px rgba(15,26,36,.05);
+  --sans:"Onest",system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif;
+  --mono:"JetBrains Mono",ui-monospace,"SFMono-Regular",Menlo,Consolas,monospace;
+}
+@media (prefers-color-scheme:dark){:root{
+  --bg:#0a0f14;--surface:#111921;--surface-2:#16212b;--ink:#e7eef4;--muted:#8b9aa8;--line:#223140;
+  --accent:#73a6ff;--accent-soft:#16263d;
+  --good:#4fd18f;--warn:#f2b44e;--bad:#ff7a6c;--na:#8796a3;
+  --good-bg:#0f2a1e;--warn-bg:#2c2111;--bad-bg:#321714;--na-bg:#1a2631;
+  --shadow:0 1px 2px rgba(0,0,0,.4);color-scheme:dark}}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.55 var(--sans);-webkit-font-smoothing:antialiased}
+.wrap{max-width:1140px;margin:0 auto;padding:0 16px 72px;display:grid;gap:34px}
+h1,h2,h3{margin:0;line-height:1.15;text-wrap:balance;letter-spacing:-.01em}
+h2{font-size:21px;font-weight:700}h3{font-size:16px;font-weight:700}
+p{margin:0;max-width:70ch}
+a{color:var(--accent)}
+.muted{color:var(--muted)}.num{font-family:var(--mono);font-variant-numeric:tabular-nums}
+.eyebrow{font-size:11.5px;text-transform:uppercase;letter-spacing:.09em;color:var(--muted);font-weight:600}
+.sect{display:grid;gap:14px}
+.sect-head{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:6px 16px}
+.sect-head p{font-size:13.5px;color:var(--muted)}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:16px;padding:18px;box-shadow:var(--shadow)}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.t-good{--tone:var(--good);--tone-bg:var(--good-bg)}.t-warn{--tone:var(--warn);--tone-bg:var(--warn-bg)}
+.t-bad{--tone:var(--bad);--tone-bg:var(--bad-bg)}.t-na{--tone:var(--na);--tone-bg:var(--na-bg)}
+.chip{display:inline-flex;align-items:center;gap:6px;border-radius:999px;padding:3px 10px;font-size:12px;font-weight:600;background:var(--tone-bg);color:var(--tone);white-space:nowrap}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--tone);flex:none}
+.up{color:var(--good)}.dn{color:var(--bad)}
+
+/* barra superior */
+.top{position:sticky;top:0;z-index:5;background:color-mix(in srgb,var(--bg) 88%,transparent);backdrop-filter:blur(10px);border-bottom:1px solid var(--line);margin:0 -16px;padding:12px 16px}
+.top-in{max-width:1140px;margin:0 auto;display:flex;flex-wrap:wrap;gap:10px 18px;align-items:center;justify-content:space-between}
+.brand{display:flex;align-items:baseline;gap:10px}
+.brand h1{font-size:20px;font-weight:800}
+.status{display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:12.5px}
+.cfg-link{font-size:13px;font-weight:600;text-decoration:none;padding:6px 12px;border:1px solid var(--line);border-radius:999px;color:var(--ink);background:var(--surface)}
+#banner:empty{display:none}
+.banner{border-radius:12px;padding:11px 14px;font-size:14px;font-weight:600;background:var(--warn-bg);color:var(--warn)}
+.banner.err{background:var(--bad-bg);color:var(--bad)}
+
+/* decisión */
+.hero{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.35fr);gap:16px}
+.decide{background:var(--tone-bg);border:1px solid color-mix(in srgb,var(--tone) 30%,transparent);border-radius:20px;padding:24px;display:grid;gap:10px;align-content:start}
+.decide .q{font-size:13px;font-weight:600;color:var(--tone);text-transform:uppercase;letter-spacing:.08em}
+.decide .a{font-size:clamp(28px,4.6vw,40px);font-weight:800;line-height:1.05;color:var(--tone)}
+.decide p{color:var(--ink);opacity:.85}
+.kpis{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+.kpi{display:grid;gap:8px;align-content:start}
+.kpi .v{font-family:var(--mono);font-size:clamp(34px,5vw,46px);font-weight:700;line-height:1}
+.meter{position:relative;height:8px;border-radius:4px;background:var(--surface-2);border:1px solid var(--line);overflow:visible}
+.meter i{position:absolute;left:0;top:0;bottom:0;border-radius:4px;background:var(--accent)}
+.meter b{position:absolute;top:-4px;width:2px;height:14px;background:var(--ink);opacity:.7}
+.kpi small{font-size:12.5px;color:var(--muted)}
+
+/* por qué */
+.why{display:grid;grid-template-columns:300px minmax(0,1fr);gap:18px;align-items:start}
+.why svg{width:100%;height:auto;display:block}
+.why-text{display:grid;gap:12px;min-width:0}
+.why-title{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+.why-title strong{font-size:22px;font-weight:800}
+.reasons{margin:0;padding:0;list-style:none;display:grid;gap:8px}
+.reasons li{display:grid;grid-template-columns:20px 1fr;gap:8px;font-size:14.5px}
+.reasons li::before{content:"";width:8px;height:8px;border-radius:50%;background:var(--muted);margin-top:8px;justify-self:center}
+.matrix{width:100%;border-collapse:separate;border-spacing:0;font-size:14px;min-width:620px}
+.matrix th,.matrix td{padding:10px 12px;border-bottom:1px solid var(--line);text-align:left;vertical-align:middle}
+.matrix thead th{font-size:12px;color:var(--muted);font-weight:600;text-transform:uppercase;letter-spacing:.06em}
+.matrix tbody th{font-weight:600}
+.matrix tbody th small{display:block;font-weight:400;color:var(--muted);font-size:12px}
+.matrix .grp td{background:var(--surface-2);font-size:11.5px;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);font-weight:700;padding:6px 12px}
+.cell{display:grid;gap:2px;justify-items:start}.cell .num{font-size:12px;color:var(--muted)}
+.scroll{overflow-x:auto}
+
+/* fondos */
+.funds{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}
+.fund{display:grid;gap:12px;align-content:start}
+.fund-top{display:flex;justify-content:space-between;gap:10px;align-items:flex-start}
+.price{font-family:var(--mono);font-size:24px;font-weight:700;line-height:1.1}
+svg.spark{width:100%;height:84px;display:block}
+.legend{display:flex;flex-wrap:wrap;gap:4px 12px;font-size:11.5px;color:var(--muted)}
+.legend span::before{content:"";display:inline-block;width:12px;height:3px;border-radius:2px;margin-right:5px;vertical-align:middle;background:var(--c)}
+.split{display:grid;grid-template-columns:1fr 1fr;border-top:1px solid var(--line);padding-top:10px}
+.split div{display:grid}.split .num{font-size:20px;font-weight:700}
+
+/* plazos */
+svg.hzc{width:100%;height:auto;display:block}
+table.t{border-collapse:collapse;width:100%;font-size:14px;min-width:720px}
+table.t th,table.t td{padding:10px 12px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
+table.t th{font-size:11.5px;text-transform:uppercase;letter-spacing:.07em;color:var(--muted);font-weight:600}
+table.t td.r,table.t th.r{text-align:right;font-family:var(--mono);font-variant-numeric:tabular-nums}
+table.t tr:last-child td{border-bottom:0}
+
+/* eventos y señales */
+.events{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:12px}
+.ev{display:grid;gap:4px}.ev .when{font-family:var(--mono);font-weight:700}
+.ev.soon{background:var(--warn-bg);border-color:color-mix(in srgb,var(--warn) 35%,transparent)}
+.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:12px}
+.tile{display:grid;gap:6px;align-content:start}
+.tile .v{font-family:var(--mono);font-size:19px;font-weight:700}
+.tile p{font-size:13px;color:var(--muted)}
+
+/* detalles plegables */
+details.more{background:var(--surface);border:1px solid var(--line);border-radius:16px;box-shadow:var(--shadow)}
+details.more>summary{cursor:pointer;list-style:none;padding:16px 18px;display:flex;justify-content:space-between;gap:12px;align-items:center;font-weight:700;font-size:16px}
+details.more>summary::-webkit-details-marker{display:none}
+details.more>summary::after{content:"+";font-family:var(--mono);font-size:20px;color:var(--muted)}
+details.more[open]>summary::after{content:"−"}
+details.more>summary small{font-weight:400;color:var(--muted);font-size:13px;margin-left:8px}
+.more-body{padding:0 18px 18px;display:grid;gap:12px}
+.calbar{height:8px;border-radius:4px;background:var(--accent)}
+.foot{font-size:12.5px;color:var(--muted)}
+
+/* configuración */
+label{display:grid;gap:5px;font-size:13px;color:var(--muted)}
+input{font:14px var(--mono);color:var(--ink);background:var(--surface-2);border:1px solid var(--line);border-radius:10px;padding:9px 11px;min-width:0;width:100%}
+.cfg{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;align-items:end}
+.cfg .wide{grid-column:span 2}.cfg .full{grid-column:1/-1}
+button{font:600 14px var(--sans);border-radius:10px;padding:10px 18px;border:1px solid var(--accent);background:var(--accent);color:#fff;cursor:pointer}
+button.ghost{background:transparent;color:var(--ink);border-color:var(--line)}
+button:focus-visible,input:focus-visible,summary:focus-visible,a:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+
+@media (max-width:900px){.hero,.why{grid-template-columns:1fr}.why svg{max-width:340px}.funds{grid-template-columns:1fr}.cfg{grid-template-columns:1fr 1fr}.cfg .wide{grid-column:1/-1}}
+@media (max-width:620px){.kpis{grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}.kpi{padding:12px}.kpi .v{font-size:26px}.kpi .eyebrow{font-size:10px;letter-spacing:.04em}
+  .top{position:static;padding:8px 16px}.top-in{gap:6px 10px}.decide{padding:16px;gap:8px}.decide .a{font-size:26px}
+  .fund{gap:8px;padding:14px}.fund .price{font-size:20px}svg.spark{height:44px}}
+.kpi .v{font-size:clamp(24px,3vw,32px)}svg.spark{height:60px}
+.side{display:grid;gap:12px;align-content:start}
+.fundlist{display:grid;gap:4px;padding:14px 16px}
+.frow{display:grid;grid-template-columns:minmax(0,1fr) 110px minmax(0,1fr);gap:12px;align-items:center;padding:8px 0;border-top:1px solid var(--line)}
+.frow:first-of-type{border-top:0}
+.fl{display:grid;line-height:1.25}.fl b{font-size:14.5px;display:flex;align-items:center;gap:6px}.fl span{font-size:12.5px;color:var(--muted)}
+.fr{text-align:right;display:grid;line-height:1.2}.fr .price{font-size:18px}.fr .price small{font-size:11px;font-weight:600}.fr .num{font-weight:700;font-size:13px}.fr small{font-size:11px;color:var(--muted)}
+svg.mini{width:110px;height:34px;display:block}
+.odot{width:8px;height:8px;border-radius:50%;background:var(--muted);opacity:.5;flex:none}.odot.on{background:var(--good);opacity:1}
+.kpi small{font-size:12px}
+@media (max-width:620px){.top-in{display:grid;grid-template-columns:1fr auto;gap:6px 10px}.status{grid-column:1/-1;grid-row:2;display:flex;flex-wrap:wrap;gap:4px 6px;font-size:11.5px}
+  .status .hrs,.brand .muted{display:none}.cfg-link{padding:5px 10px;font-size:12.5px}
+  .frow{grid-template-columns:minmax(0,1fr) 56px minmax(0,1.25fr);gap:8px}svg.mini{width:56px}.side .fundlist{order:-1}
+  .when-strip small#w-alert{font-size:11.5px}.status .chip{font-size:11px;padding:3px 8px}}
+.when-strip{border-top:1px solid color-mix(in srgb,var(--tone) 25%,transparent);padding-top:10px;display:grid;gap:6px}
+.when-v{font-size:19px;font-weight:800;line-height:1.15}
+.when-v.t-good{color:var(--good)}.when-v.t-bad{color:var(--bad)}.when-v.t-warn{color:var(--warn)}
+.ws-chips{display:flex;flex-wrap:wrap;gap:6px}.ws-chips .chip{font-size:11.5px}
+.when-strip small{font-size:12.5px;color:var(--ink);opacity:.8}
+.risk{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+.risk .card{display:grid;gap:10px;align-content:start}
+.risk .v{font-family:var(--mono);font-size:36px;font-weight:700;line-height:1}
+.strat{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}
+.strat .card{display:grid;gap:8px;align-content:start}
+.strat .big{font-family:var(--mono);font-size:26px;font-weight:700}
+.card>.chip,.tile>.chip{justify-self:start}
+svg.btc{width:100%;height:auto;display:block}
+@media (max-width:900px){.risk,.strat{grid-template-columns:1fr}}
+@media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+/* inicio de sesión */
+[hidden]{display:none!important}
+.login{min-height:100vh;min-height:100dvh;display:grid;place-items:center;padding:24px 16px}
+.login form{width:100%;max-width:380px;display:grid;gap:14px;padding:26px}
+.login img{width:64px;height:64px;border-radius:16px}
+.login h1{font-size:26px;font-weight:800}
+.login input{font-family:var(--sans);font-size:16px}
+.login button{padding:12px 18px;font-size:16px}
+/* instalar */
+.instalar{display:flex;flex-wrap:wrap;gap:10px 16px;align-items:center;justify-content:space-between;background:var(--accent-soft);border-color:color-mix(in srgb,var(--accent) 30%,transparent)}
+.instalar p{font-size:13.5px}
+dialog{border:1px solid var(--line);border-radius:18px;padding:22px;max-width:420px;width:calc(100% - 32px);background:var(--surface);color:var(--ink)}
+dialog::backdrop{background:rgba(10,15,20,.45)}
+dialog ol{margin:14px 0 18px;padding-left:22px;display:grid;gap:10px;font-size:15px}
+/* registro */
+table.reg td{vertical-align:middle}
+table.reg select,table.reg input{font:13.5px var(--sans);padding:7px 9px;border-radius:8px}
+table.reg input.monto{width:120px;font-family:var(--mono)}
+table.reg input.nota{min-width:160px}
+.guardado{font-size:12px;color:var(--good);white-space:nowrap}
+/* salud */
+.salud{display:flex;flex-wrap:wrap;gap:6px}
+.cfg .check{display:flex;gap:8px;align-items:center;font-size:13px;color:var(--ink)}
+.cfg .check input{width:auto}
+@media (display-mode:standalone){.top{padding-top:max(12px,env(safe-area-inset-top))}}
+</style>
+</head>
+<body>
+<div id="login" class="login" hidden>
+  <form class="card" id="form-login">
+    <img src="icons/icono-192.png" alt="">
+    <h1>Mi cartera</h1>
+    <p class="muted">Entra con el correo y la contraseña de tu cuenta de Supabase.</p>
+    <label>Correo<input type="email" id="correo" autocomplete="username" required></label>
+    <label>Contraseña<input type="password" id="clave" autocomplete="current-password" required></label>
+    <button type="submit" id="entrar">Entrar</button>
+    <p class="banner err" id="login-error" hidden></p>
+  </form>
+</div>
+
+<dialog id="pasos">
+  <h2>Instala Mi cartera</h2>
+  <ol id="pasos-lista"></ol>
+  <button id="pasos-ok">Entendido</button>
+</dialog>
+
+<div class="wrap" id="app" hidden>
+<div class="wrap">
+  <header class="top">
+    <div class="top-in">
+      <div class="brand"><h1>Mi cartera</h1><span class="muted" style="font-size:13px"><span id="brand-sub"></span> en XTB</span></div>
+      <div class="status" id="mkt"></div>
+      <a class="cfg-link" href="#config">Configuración</a>
+    </div>
+  </header>
+  <div id="banner"></div>
+  <div class="card instalar" id="instalar" hidden>
+    <div><strong>Instala Mi cartera</strong><p class="muted">Queda un ícono en tu pantalla de inicio y se abre como cualquier app.</p></div>
+    <div class="row"><button id="btn-instalar" hidden>Instalar</button><button class="ghost" id="btn-pasos" hidden>Cómo instalar</button><button class="ghost" id="btn-ahora-no">Ahora no</button></div>
+  </div>
+
+  <section class="hero">
+    <div class="decide t-na" id="decide">
+      <div class="q">¿Invierto esta semana?</div>
+      <div class="a" id="h-dec">Calculando…</div>
+      <p id="h-sub">Descargando el historial de tus fondos.</p>
+      <div class="when-strip">
+        <div class="eyebrow" id="w-head">¿Cuándo comprar hoy? · velas de 5 min</div>
+        <div class="when-v" id="w-when">–</div>
+        <div class="ws-chips" id="w-chips"></div>
+        <small id="w-why"></small>
+        <small id="w-alert" hidden></small>
+      </div>
+    </div>
+    <div class="side">
+    <div class="card fundlist" id="assets"></div>
+    <div class="kpis">
+      <div class="card kpi"><div class="eyebrow">Sube en 1 semana</div><div class="v" id="h-1w">–</div><div class="meter"><i id="m-1w"></i><b id="b-1w"></b></div><small id="h-1w-b">–</small></div>
+      <div class="card kpi"><div class="eyebrow">Sube en 1 mes</div><div class="v" id="h-1m">–</div><div class="meter"><i id="m-1m"></i><b id="b-1m"></b></div><small id="h-1m-b">–</small></div>
+      <div class="card kpi"><div class="eyebrow">Caída ≥5% en 1 mes</div><div class="v" id="h-rk">–</div><div class="meter"><i id="m-rk" style="background:var(--bad)"></i><b id="b-rk"></b></div><small id="h-rk-b">–</small></div>
+    </div>
+    </div>
+  </section>
+
+  <section class="sect">
+    <div class="sect-head"><h2>Por qué el mercado está así</h2><p>Señales de tus tres fondos, ponderadas por su peso en tu cartera</p></div>
+    <div class="card why">
+      <div id="compass"></div>
+      <div class="why-text">
+        <div class="why-title"><strong id="d-label">–</strong><span class="chip t-na" id="d-chip">–</span></div>
+        <p id="d-sum" class="muted">–</p>
+        <ul class="reasons" id="d-reasons"></ul>
+      </div>
+    </div>
+    <div class="card scroll" style="padding:6px 6px 0"><table class="matrix"><thead id="mx-h"></thead><tbody id="mx-b"></tbody></table></div>
+  </section>
+
+  <section class="sect">
+    <div class="sect-head"><h2>Riesgo de caída fuerte</h2><p>Probabilidad de que tu cartera caiga en algún momento del plazo, desde el precio de hoy</p></div>
+    <div class="risk" id="risk"></div>
+    <p class="foot">Se calcula con tres cosas que en la historia sí han anticipado caídas: la volatilidad reciente comparada con la de su último año, si la cartera está sobre o bajo su media de 200 días y el estado del crédito. Se buscan los días del pasado con la misma combinación y se cuenta en cuántos vino una caída de ese tamaño.</p>
+  </section>
+
+  <section class="sect">
+    <div class="sect-head"><h2>¿Funciona la recomendación semanal?</h2><p id="bt-sub">Simulación con el mismo dinero cada semana</p></div>
+    <div class="strat" id="bt-cards"></div>
+    <div class="card" id="bt-chart"></div>
+    <p class="foot" id="bt-note"></p>
+    <div class="card" style="display:grid;gap:10px">
+      <div><div class="eyebrow">Vender la mitad cuando el panel avisa riesgo alto</div><p class="muted" style="font-size:13.5px;margin-top:4px">Cada semana se invierte el aporte normal. Cuando el riesgo de caída de 5% en 1 mes queda 10 puntos o más sobre lo normal, se vende el 50% de lo invertido (una vez por aviso; se vuelve a activar cuando el riesgo se normaliza). Tres formas de manejar el dinero vendido:</p></div>
+      <div class="scroll"><table class="t" style="min-width:640px"><thead><tr><th>Estrategia</th><th class="r">Valor final vs aporte fijo</th><th class="r">Peor caída de la cartera</th><th class="r">Ventas</th><th class="r">Semanas con efectivo</th></tr></thead><tbody id="bt-sell"></tbody></table></div>
+      <p class="foot" id="bt-sell-note"></p>
+    </div>
+  </section>
+
+  <section class="sect" id="reg-sect">
+    <div class="sect-head"><h2>Tu registro semanal</h2><p>Lo que dijo la alerta del lunes, lo que hiciste y qué pasó después</p></div>
+    <p id="reg-resumen" class="muted" style="max-width:none"></p>
+    <div class="card scroll" style="padding:6px"><table class="t reg" style="min-width:860px"><thead><tr><th>Semana</th><th>La alerta dijo</th><th>Qué hiciste</th><th class="r">Monto</th><th>Nota</th><th class="r">Cartera 1 semana después</th><th class="r">1 mes después</th></tr></thead><tbody id="reg-filas"></tbody></table></div>
+    <p class="foot">Cada lunes, a la hora del aviso, la alerta queda anotada aquí. Marca qué hiciste: con unos meses de registro sabrás si seguir el panel te dejó mejor que el aporte fijo. Cada viernes te llega una copia por Telegram.</p>
+  </section>
+
+
+  <section class="sect">
+    <div class="sect-head"><h2>Probabilidad por plazo</h2><p>Cartera completa, con tus pesos</p></div>
+    <div class="card" id="hz-chart"></div>
+    <div class="card scroll" style="padding:6px"><table class="t"><thead><tr><th>Plazo</th><th class="r">Sube</th><th class="r">Baja</th><th class="r">Si sube, típico</th><th class="r">Si baja, típico</th><th class="r">Rango probable</th><th>Método</th><th>Precisión</th></tr></thead><tbody id="hz-rows"></tbody></table></div>
+    <p class="foot">"Típico" es la mediana de los casos parecidos. El rango cubre 8 de cada 10 casos. Hasta 1 año se usan días del historial parecidos a hoy; 5, 15 y 20 años usan un modelo con tu retorno esperado y la volatilidad real de tu cartera.</p>
+  </section>
+
+  <section class="sect" id="ev-sect" hidden>
+    <div class="sect-head"><h2>Eventos de esta semana</h2><p>Alto impacto en EE.UU., hora de Chile</p></div>
+    <div class="events" id="events"></div>
+    <p class="foot" id="ev-note"></p>
+  </section>
+
+  <section class="sect">
+    <div class="sect-head"><h2>Señales de mercado</h2><p>Contexto que suele anticipar el ánimo de la bolsa</p></div>
+    <div class="tiles" id="feat"></div>
+    <div class="tiles" id="macro"></div>
+  </section>
+
+  <details class="more">
+    <summary>¿Qué tan preciso ha sido el cálculo? <small id="cal-sum"></small></summary>
+    <div class="more-body">
+      <div class="scroll"><table class="t" style="min-width:560px"><thead><tr><th>Cuando el panel dijo</th><th class="r">Veces</th><th class="r">Promedio dicho</th><th class="r">Subió de verdad</th><th style="width:30%"></th></tr></thead><tbody id="cal"></tbody></table></div>
+      <p class="foot" id="cal-note"></p>
+      <h3 style="margin-top:8px">Riesgo de caída ≥5% en 1 mes</h3>
+      <div class="scroll"><table class="t" style="min-width:560px"><thead><tr><th>Cuando el panel dijo</th><th class="r">Veces</th><th class="r">Promedio dicho</th><th class="r">Hubo caída de verdad</th><th style="width:30%"></th></tr></thead><tbody id="cal-r"></tbody></table></div>
+      <p class="foot" id="cal-r-note"></p>
+    </div>
+  </details>
+
+  <details class="more">
+    <summary>Cómo se calculó la probabilidad a 1 mes</summary>
+    <div class="more-body">
+      <div class="scroll"><table class="t" style="min-width:560px"><thead><tr><th>Componente</th><th>Detalle</th><th class="r">Efecto</th></tr></thead><tbody id="contrib"></tbody></table></div>
+      <p class="foot">Se buscan en el historial los días con la misma combinación de tendencia (medias de 50 y 200 días), RSI y volatilidad, y se cuenta cuántas veces la cartera subió. Luego se ajusta con datos según el crédito, la amplitud, si los chips lideran y el mes del año. Con pocos casos, todo se acerca al promedio.</p>
+    </div>
+  </details>
+
+  <details class="more">
+    <summary>Guía: qué significa cada señal</summary>
+    <div class="more-body">
+      <div class="scroll"><table class="t" style="min-width:560px"><thead><tr><th>Señal</th><th>Qué mide</th><th>Cómo leerla</th></tr></thead><tbody>
+        <tr><td><strong>Tendencia de fondo</strong><br><span class="muted">media de 200 días</span></td><td>El precio promedio de los últimos ~10 meses</td><td>Precio sobre la media: el ciclo largo es alcista. Es la señal más lenta y la más importante.</td></tr>
+        <tr><td><strong>Tendencia corta</strong><br><span class="muted">media de 50 días</span></td><td>El precio promedio de los últimos ~2,5 meses</td><td>Perderla dentro de un alza suele indicar una corrección; recuperarla, que la corrección terminó.</td></tr>
+        <tr><td><strong>Impulso</strong><br><span class="muted">MACD</span></td><td>Si la subida o bajada se acelera o se frena</td><td>Acelerando: el movimiento gana fuerza. Frenando: pierde fuerza, aunque el precio aún no se dé vuelta.</td></tr>
+        <tr><td><strong>Momento</strong><br><span class="muted">20 sesiones</span></td><td>Cuánto cambió el precio en ~4 semanas</td><td>Más de +2%: alza reciente. Menos de −2%: baja reciente. Entre medio: sin cambio.</td></tr>
+        <tr><td><strong>RSI</strong></td><td>Si el precio subió o bajó "demasiado rápido"</td><td>Sobre 70: sobrecomprado, suele venir una pausa. Bajo 30: sobrevendido, suele venir un rebote.</td></tr>
+        <tr><td><strong>Volatilidad</strong></td><td>Qué tan bruscos son los movimientos diarios</td><td>Alta: más riesgo y señales menos confiables. Baja: mercado tranquilo.</td></tr>
+        <tr><td><strong>Diagnóstico</strong></td><td>Combina fondo (medias) y corto plazo (impulso y momento)</td><td>Ambos arriba: alza confirmada. Fondo arriba y corto plazo abajo: pausa. Fondo abajo y corto plazo arriba: rebote frágil. Se compensan: lateral.</td></tr>
+      </tbody></table></div>
+    </div>
+  </details>
+
+  <details class="more" id="config">
+    <summary>Configuración</summary>
+    <div class="more-body">
+      <div class="cfg">
+        <label>Peso QQQM (NASDAQ 100) %<input id="w-QQQ" type="number" min="0" max="100" step="0.5"></label>
+        <label>Peso EIMI (Emergentes) %<input id="w-EEM" type="number" min="0" max="100" step="0.5"></label>
+        <label>Peso SMH (Semis) %<input id="w-SMH" type="number" min="0" max="100" step="0.5"></label>
+        <label>Retorno anual esperado a largo plazo %<input id="mu" type="number" min="0" max="20" step="0.1"></label>
+        <label>Hora del aviso semanal (lunes, Chile)<input id="hora-decision" type="time"></label>
+        <label>Hora del recordatorio de eventos<input id="hora-eventos" type="time"></label>
+        <label>Avisar si la cartera cae en el día %<input id="caida-cartera" type="number" min="-20" max="-0.5" step="0.5"></label>
+        <label>Avisar si semiconductores cae %<input id="caida-smh" type="number" min="-30" max="-0.5" step="0.5"></label>
+        <label class="check full"><input id="resumen" type="checkbox"> Enviar un resumen por Telegram al cierre de tus mercados</label>
+      </div>
+      <div class="row"><button id="save">Guardar</button><button class="ghost" id="clear">Volver a descargar historial</button><button class="ghost" id="salir">Cerrar sesión</button><span class="muted" id="cfg-status" style="font-size:13px"></span></div>
+      <p class="foot">Los ajustes se guardan en Supabase y los usan el panel y las alertas de Telegram. Los pesos deben sumar 100.</p>
+      <h3 style="margin-top:8px">Fuentes de datos</h3>
+      <div class="salud" id="salud"></div>
+      <p class="foot" id="credits"></p>
+      <p class="foot">Versión del panel: 2026-12-05a · Supabase · <span id="cfg-src"></span></p>
+      <p class="foot">Los precios los descarga Supabase cada 5 minutos con la bolsa abierta (Twelve Data); EIMI llega desde tu hoja de Google (Google Finance, hasta 20 min de retraso). El panel solo lee esos datos: abrirlo en varios dispositivos no gasta créditos.</p>
+    </div>
+  </details>
+
+  <p class="foot">Las probabilidades describen cómo se comportó el mercado en situaciones parecidas; no garantizan lo que hará. Información, no asesoría financiera.</p>
+</div>
+
+<script src="vendor/supabase-2.120.0.js"></script>
+<script type="module" src="app.js"></script>
+</body>
+</html>

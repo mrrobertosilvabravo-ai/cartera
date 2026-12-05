@@ -1,0 +1,16 @@
+# Dependencias y archivos generados
+node_modules/
+web/compartido/
+*.log
+
+# Secretos locales (nunca al repositorio)
+.env
+.env.*
+supabase/.temp/
+supabase/functions/.env
+
+# Copia del código antiguo de Apps Script (tenía claves escritas)
+original/
+
+# Carpeta temporal para archivos por borrar
+_to_delete/

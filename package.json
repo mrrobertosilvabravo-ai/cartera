@@ -1,0 +1,10 @@
+{
+  "name": "cartera",
+  "private": true,
+  "type": "module",
+  "description": "Panel y alertas de mi cartera: Supabase + GitHub Pages + Telegram",
+  "scripts": {
+    "test": "node --test \"pruebas/**/*.test.mjs\"",
+    "panel": "node herramientas/preparar-panel.mjs && node herramientas/servir-panel.mjs"
+  }
+}

@@ -1,0 +1,7 @@
+# Configuración mínima para publicar la función con la CLI de Supabase.
+project_id = "cartera"
+
+[functions.cartera]
+# La llaman pg_cron y tu hoja de Google, sin sesión de usuario: la función
+# revisa la cabecera x-clave-cartera en su lugar.
+verify_jwt = false

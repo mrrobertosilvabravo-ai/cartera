@@ -1,0 +1,8 @@
+[
+  {"title":"CPI m/m","country":"USD","date":"2026-12-09T08:30:00-05:00","impact":"High","forecast":"0.3%","previous":"0.2%"},
+  {"title":"Core CPI m/m","country":"USD","date":"2026-12-09T08:30:00-05:00","impact":"High","forecast":"0.3%","previous":"0.3%"},
+  {"title":"Federal Funds Rate","country":"USD","date":"2026-12-10T14:00:00-05:00","impact":"High","forecast":"3.75%","previous":"4.00%"},
+  {"title":"FOMC Press Conference","country":"USD","date":"2026-12-10T14:30:00-05:00","impact":"High","forecast":"","previous":""},
+  {"title":"Crude Oil Inventories","country":"USD","date":"2026-12-10T10:30:00-05:00","impact":"Medium","forecast":"","previous":""},
+  {"title":"ECB Press Conference","country":"EUR","date":"2026-12-11T08:45:00-05:00","impact":"High","forecast":"","previous":""}
+]

@@ -1,0 +1,264 @@
+// Pruebas de las alertas: se simula el reloj, la base de datos y cada servicio
+// externo (Twelve Data, Telegram, Forex Factory, la Fed y el BLS).
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { crearCartera, validarAjustes, horaEnChile, MIS_ETF, HIST_A, HIST_B, AJUSTES_POR_DEFECTO } from '../supabase/functions/_shared/cartera.js';
+import { crearReloj, semanaISO } from '../supabase/functions/_shared/horario.js';
+import { crearDatosMemoria } from './datos-memoria.mjs';
+import { historial, velas } from './datos-sinteticos.mjs';
+
+const muestra = (n) => fs.readFileSync(new URL('./muestras/' + n, import.meta.url), 'utf8');
+const H = historial(11, 5000, '2026-12-04');                      // último cierre: viernes 4 de diciembre
+const V = velas(12, 10, '2026-12-07', ['QQQM', 'EEM', 'SMH'], { QQQM: H.QQQ.c.at(-1) * .41, EEM: H.EEM.c.at(-1), SMH: H.SMH.c.at(-1) });   // velas hasta el lunes 7
+
+function respuesta(cuerpo, status = 200) {
+  const txt = typeof cuerpo === 'string' ? cuerpo : JSON.stringify(cuerpo);
+  return { status, ok: status >= 200 && status < 300, text: async () => txt, json: async () => JSON.parse(txt) };
+}
+
+// Escenario completo: reloj, base de datos y servicios simulados.
+function escenario(fechaIso, { db: inicial } = {}) {
+  const reloj = { t: new Date(fechaIso) };
+  const ahora = () => new Date(reloj.t);
+  const db = crearDatosMemoria(inicial, ahora);
+  const telegram = [], llamadas = [], logs = [];
+  const fallas = { twelve: false };
+  const http = async (url, op = {}) => {
+    llamadas.push(url);
+    const u = new URL(url);
+    if (u.host === 'api.twelvedata.com') {
+      if (fallas.twelve) return respuesta({ status: 'error', code: 500, message: 'servicio caído' });
+      const syms = u.searchParams.get('symbol').split(','), out = {};
+      for (const s of syms) {
+        if (u.pathname === '/quote') { const h = H[s]; out[s] = { symbol: s, close: String(h.c.at(-1) * 1.004), percent_change: '0.4', datetime: '2026-12-07' }; }
+        else if (u.searchParams.get('interval') === '1day') out[s] = { meta: { symbol: s }, values: H[s].d.map((d, i) => ({ datetime: d, close: String(H[s].c[i]) })), status: 'ok' };
+        else out[s] = { meta: { symbol: s }, values: V[s].t.map((t, i) => ({ datetime: t, close: String(V[s].c[i]) })), status: 'ok' };
+      }
+      return respuesta(syms.length === 1 ? out[syms[0]] : out);
+    }
+    if (u.host === 'api.telegram.org') {
+      if (u.pathname.endsWith('/sendDocument')) telegram.push({ documento: op.body });
+      else telegram.push(JSON.parse(op.body).text);
+      return respuesta({ ok: true });
+    }
+    if (u.host === 'nfs.faireconomy.media') return respuesta(muestra('forex-factory.json'));
+    if (u.host === 'www.federalreserve.gov') return u.pathname.includes('20261210') ? respuesta(muestra('fed-2026-12-10.html')) : respuesta('no', 404);
+    if (u.host === 'api.bls.gov') return respuesta(bls(JSON.parse(op.body).seriesid));
+    throw new Error('URL inesperada en la prueba: ' + url);
+  };
+  const cartera = () => crearCartera({ db, http, env: { TWELVE_KEY: 'k', TELEGRAM_TOKEN: 't', TELEGRAM_CHAT_ID: '1' }, ahora, log: (m) => logs.push(m), esperar: async () => {} });
+  return {
+    db, telegram, llamadas, logs, fallas, reloj,
+    ir(fechaIso) { reloj.t = new Date(fechaIso); },
+    correr: (tarea) => cartera().ejecutar(tarea),
+    londres: (b) => cartera().londres(b),
+    creditos: () => (db.T.estado.creditos ? db.T.estado.creditos.valor.usados : 0),
+  };
+}
+
+// IPC de noviembre 2026: 3,0% anual y +0,4% en el mes.
+function bls(series) {
+  const meses = [];
+  for (let i = 0; i < 14; i++) { const m = 11 - i, y = m > 0 ? 2026 : 2025, mm = ((m - 1 + 12) % 12) + 1; meses.push({ year: String(y), period: 'M' + String(mm).padStart(2, '0') }); }
+  return {
+    status: 'REQUEST_SUCCEEDED',
+    Results: { series: series.map((id) => ({ seriesID: id, data: meses.map((x, i) => ({ ...x, value: String(i === 0 ? 103 * 1.004 : i === 12 ? 103 * 1.004 / 1.03 : 103) })) })) },
+  };
+}
+
+// Deja la base con historial, velas y precios, como tras las primeras vueltas del día.
+async function conDatos(fechaIso) {
+  const E = escenario('2026-12-07T08:10:00Z');
+  await E.correr('precios'); E.ir('2026-12-07T08:15:00Z'); await E.correr('precios');
+  E.ir(fechaIso);
+  return E;
+}
+
+test('precios: baja el historial sin pasar de 8 créditos por minuto', async () => {
+  const E = escenario('2026-12-07T08:10:00Z');            // lunes 05:10 en Chile, Nueva York cerrada
+  await E.correr('precios');
+  assert.deepEqual(Object.keys(E.db.T.historial).sort(), [...HIST_A].sort());
+  assert.equal(E.creditos(), 7);
+  assert.equal(Object.keys(E.db.T.velas).length, 0, 'las velas quedan para la próxima vuelta');
+  assert.equal(E.db.T.eventos.dia, '2026-12-07');
+
+  E.ir('2026-12-07T08:15:00Z');
+  await E.correr('precios');
+  assert.deepEqual(Object.keys(E.db.T.historial).sort(), [...HIST_A, ...HIST_B].sort());
+  assert.deepEqual(Object.keys(E.db.T.velas).sort(), ['EEM', 'QQQM', 'SMH']);
+  assert.ok(E.db.T.vivo.QQQ && E.db.T.vivo.QQQM && E.db.T.vivo.SMH, 'quedan los precios en vivo');
+  assert.equal(E.creditos(), 7 + 4 + 3);
+
+  E.ir('2026-12-07T08:20:00Z');
+  const antes = E.llamadas.length;
+  await E.correr('precios');
+  assert.equal(E.llamadas.length, antes, 'con todo al día y Nueva York cerrada no gasta créditos');
+});
+
+test('precios: con Nueva York abierta actualiza velas y cotización cada vuelta (4 créditos)', async () => {
+  const E = await conDatos('2026-12-07T15:00:00Z');        // 12:00 en Chile, 10:00 en Nueva York
+  const c0 = E.creditos();
+  await E.correr('precios');
+  assert.equal(E.creditos() - c0, 4);
+  await E.correr('senales');
+  assert.equal(E.creditos() - c0, 4 + 7, 'las señales de mercado son 7 créditos más');
+  assert.ok(E.db.T.vivo.HYG && E.db.T.vivo.EWY);
+});
+
+test('lunes: envía la decisión de la semana una sola vez y la registra', async () => {
+  const E = await conDatos('2026-12-07T10:01:00Z');        // lunes 07:01 en Chile
+  await E.correr('revisar');
+  const dec = E.telegram.filter((m) => typeof m === 'string' && m.startsWith('Decisión de la semana:'));
+  assert.equal(dec.length, 1);
+  assert.match(dec[0], /Horario de tus ETF hoy \(hora de Chile\): Nueva York 11:30–18:00 · Londres 05:00–13:30/);
+  assert.match(dec[0], /1 semana: sube \d+% \(promedio \d+%\)/);
+  const fila = E.db.T.decisiones['2026-S50'];
+  assert.ok(fila, 'queda en el registro');
+  assert.equal(fila.fecha, '2026-12-07');
+  assert.equal(fila.fecha_valor, '2026-12-07');
+  assert.ok(fila.p1s > 0 && fila.p1s < 1);
+  assert.equal(E.db.T.estado.decision.valor, fila.decision);
+
+  E.ir('2026-12-07T10:16:00Z');
+  await E.correr('revisar');
+  assert.equal(E.telegram.filter((m) => typeof m === 'string' && m.startsWith('Decisión de la semana:')).length, 1);
+});
+
+test('recordatorio de eventos: a las 07:00 avisa lo de hoy y mañana', async () => {
+  const E = await conDatos('2026-12-08T10:01:00Z');        // martes 07:01 en Chile
+  await E.correr('revisar');
+  const ev = E.telegram.find((m) => typeof m === 'string' && m.startsWith('Evento importante:'));
+  assert.ok(ev);
+  assert.match(ev, /- Mañana 10:30 \(hora de Chile\): Inflación IPC/);
+});
+
+test('caída fuerte: avisa una vez al día', async () => {
+  const E = await conDatos('2026-12-07T17:01:00Z');        // 14:01 en Chile
+  E.db.T.estado.decision_semana = { valor: '2026-S50' };
+  const ult = (s) => H[s].c.at(-1);
+  await E.db.guardarVivo([
+    { simbolo: 'QQQM', p: 100, pc: -4, fecha: '2026-12-07', fuente: 'twelve_velas' },
+    { simbolo: 'SMH', p: ult('SMH') * .94, pc: -6, fecha: '2026-12-07', fuente: 'twelve_velas' },
+    { simbolo: 'EIMI', p: 40, pc: -3, fecha: '2026-12-07', fuente: 'google_finance' },
+  ]);
+  await E.correr('revisar');
+  const caida = E.telegram.filter((m) => typeof m === 'string' && m.includes('Caída fuerte hoy'));
+  assert.equal(caida.length, 1);
+  assert.match(caida[0], /cartera -4,1%, semiconductores -6%/);
+  E.ir('2026-12-07T17:16:00Z'); await E.correr('revisar');
+  assert.equal(E.telegram.filter((m) => typeof m === 'string' && m.includes('Caída fuerte hoy')).length, 1);
+});
+
+test('señal de vida: si Twelve Data falla seguido avisa una vez, y avisa cuando vuelve', async () => {
+  const E = await conDatos('2026-12-07T15:00:00Z');
+  E.fallas.twelve = true;
+  for (const m of ['15:00', '15:05', '15:10']) { E.ir(`2026-12-07T${m}:00Z`); await E.correr('precios'); }
+  const caido = E.telegram.filter((m) => typeof m === 'string' && m.startsWith('No pude leer Twelve Data'));
+  assert.equal(caido.length, 1);
+  E.fallas.twelve = false; E.ir('2026-12-07T15:15:00Z'); await E.correr('precios');
+  assert.ok(E.telegram.some((m) => m === 'Volvió a responder Twelve Data (precios de EE.UU.).'));
+});
+
+test('precio de Londres: lo guarda y avisa si deja de llegar', async () => {
+  const E = await conDatos('2026-12-07T09:00:00Z');        // 06:00 en Chile, Londres abierta desde 05:00
+  assert.deepEqual(await E.londres({ xtb: 'EIMI.UK', precio: '40.12', cambio_pct: '0.85', moneda: 'USD', hora_precio: '2026-12-07 05:58' }), { ok: true });
+  assert.equal(E.db.T.vivo.EIMI.p, 40.12);
+  assert.equal(E.db.T.vivo.EIMI.fuente, 'google_finance');
+  assert.equal((await E.londres({ xtb: 'EIMI.UK', precio: 'Loading…', cambio_pct: '0' })).ok, false);
+  assert.equal((await E.londres({ xtb: 'VWO.US', precio: '40', cambio_pct: '0' })).ok, false);
+  for (const m of ['09:40', '09:45', '09:50']) { E.ir(`2026-12-07T${m}:00Z`); await E.correr('precios'); }
+  assert.ok(E.telegram.some((m) => typeof m === 'string' && m.startsWith('No pude leer el precio de EIMI en Londres')));
+});
+
+test('resultado de la Fed: lee el comunicado y lo compara con lo esperado', async () => {
+  const E = await conDatos('2026-12-10T19:10:00Z');        // jueves, 10 min después de la decisión
+  E.db.T.estado.decision_semana = { valor: '2026-S50' };
+  E.db.T.estado.evento_dia = { valor: '2026-12-10' };
+  await E.correr('revisar');
+  const fed = E.telegram.find((m) => typeof m === 'string' && m.startsWith('Resultado de la Fed'));
+  assert.ok(fed, 'envía el resultado');
+  assert.match(fed, /BAJA la tasa en 0,25% puntos → rango 3,50% – 3,75%/);
+  assert.match(fed, /Fue lo que esperaba el mercado/);
+  assert.match(fed, /Algunos miembros querían bajar: sesgo a recortes/);
+  E.ir('2026-12-10T19:16:00Z'); await E.correr('revisar');
+  assert.equal(E.telegram.filter((m) => typeof m === 'string' && m.startsWith('Resultado de la Fed')).length, 1, 'no lo repite');
+});
+
+test('resultado del IPC: lee los datos del BLS', async () => {
+  const E = await conDatos('2026-12-09T13:40:00Z');        // 10 min después del IPC
+  E.db.T.estado.decision_semana = { valor: '2026-S50' };
+  E.db.T.estado.evento_dia = { valor: '2026-12-09' };
+  await E.correr('revisar');
+  const ipc = E.telegram.find((m) => typeof m === 'string' && m.startsWith('Inflación IPC de noviembre'));
+  assert.ok(ipc);
+  assert.match(ipc, /3,0% anual \(\+0,4% en el mes\)/);
+});
+
+test('resumen al cierre: incluye el estado de las fuentes y los créditos', async () => {
+  const E = await conDatos('2026-12-07T21:01:00Z');        // 18:01 en Chile, cerró Nueva York
+  E.db.T.estado.decision_semana = { valor: '2026-S50' };
+  await E.correr('revisar');
+  const r = E.telegram.find((m) => typeof m === 'string' && m.startsWith('Resumen del día'));
+  assert.ok(r);
+  assert.match(r, /Todas las fuentes responden\. Créditos de Twelve Data hoy: 14 de 800\./);
+});
+
+test('respaldo semanal: manda el registro como archivo CSV', async () => {
+  const E = await conDatos('2026-12-07T10:01:00Z');
+  await E.correr('revisar');
+  E.ir('2026-12-11T23:00:00Z'); await E.correr('respaldo');
+  const doc = E.telegram.find((m) => m.documento);
+  assert.ok(doc);
+  const bytes = new Uint8Array(await doc.documento.get('document').arrayBuffer());
+  assert.deepEqual([...bytes.slice(0, 3)], [0xEF, 0xBB, 0xBF], 'con marca UTF-8 para que Excel lea los tildes');
+  const csv = await doc.documento.get('document').text();
+  assert.match(csv, /^semana,fecha,decision/);
+  assert.match(csv, /\n2026-S50,2026-12-07,/);
+});
+
+test('prefijo opcional en los mensajes (para distinguirlos durante la comparación)', async () => {
+  const E = await conDatos('2026-12-07T10:01:00Z');
+  const enviados = [];
+  const { crearCartera: cc } = await import('../supabase/functions/_shared/cartera.js');
+  const http = async (url, op) => { if (url.includes('telegram')) { enviados.push(JSON.parse(op.body).text); return respuesta({ ok: true }); } return respuesta('[]'); };
+  await cc({ db: E.db, http, env: { TELEGRAM_TOKEN: 't', TELEGRAM_CHAT_ID: '1', PREFIJO: '[Supabase]' }, ahora: () => new Date('2026-12-07T10:01:00Z'), log: () => {} }).ejecutar('revisar');
+  assert.ok(enviados.length && enviados.every((m) => m.startsWith('[Supabase] ')));
+});
+
+test('ajustes inválidos en la base: usa los de fábrica y lo anota', async () => {
+  const E = await conDatos('2026-12-07T10:01:00Z');
+  E.db.T.ajustes.pesos = { QQQ: 60, EEM: 25, SMH: 20 };
+  await E.correr('revisar');
+  assert.ok(E.logs.some((l) => l.startsWith('Ajustes inválidos')));
+  assert.ok(E.telegram.some((m) => typeof m === 'string' && m.startsWith('Decisión de la semana:')));
+});
+
+test('validación de ajustes (la misma regla que la base de datos)', () => {
+  assert.deepEqual(validarAjustes(AJUSTES_POR_DEFECTO), []);
+  const con = (c) => validarAjustes({ ...AJUSTES_POR_DEFECTO, ...c });
+  assert.match(con({ pesos: { QQQ: 55, EEM: 25, SMH: 19 } })[0], /suman 99/);
+  assert.match(con({ pesos: { QQQ: 105, EEM: -5, SMH: 0 } })[0], /entre 0 y 100/);
+  assert.match(con({ pesos: { QQQ: 80, SMH: 20 } })[0], /QQQM, EIMI y SMH/);
+  assert.match(con({ hora_decision: '7:00' })[0], /HH:MM/);
+  assert.match(con({ caida_cartera: 2 })[0], /entre −20% y −0,5%/);
+  assert.deepEqual(con({ pesos: { QQQ: 55.5, EEM: 24.5, SMH: 20 } }), []);
+});
+
+test('cambios de horario: la apertura de cada bolsa en hora de Chile', () => {
+  const lon = MIS_ETF.find((e) => e.bolsa === 'LSE'), ny = MIS_ETF.find((e) => e.bolsa === 'EEUU');
+  const en = (iso) => { const R = crearReloj(() => new Date(iso)); return [horaEnChile(lon, lon.abre, R), horaEnChile(ny, ny.abre, R)]; };
+  assert.deepEqual(en('2026-12-07T15:00:00Z'), ['05:00', '11:30']);   // verano en Chile, invierno en el norte
+  assert.deepEqual(en('2026-03-10T15:00:00Z'), ['05:00', '10:30']);   // EE.UU. ya adelantó la hora (8 de marzo)
+  assert.deepEqual(en('2026-03-31T15:00:00Z'), ['04:00', '10:30']);   // Londres también (29 de marzo)
+  assert.deepEqual(en('2026-04-06T15:00:00Z'), ['03:00', '09:30']);   // Chile atrasó la hora (4 de abril)
+  assert.deepEqual(en('2026-07-15T15:00:00Z'), ['03:00', '09:30']);   // invierno en Chile
+  assert.deepEqual(en('2026-09-08T15:00:00Z'), ['04:00', '10:30']);   // Chile adelantó la hora (6 de septiembre)
+});
+
+test('semana ISO para el registro', () => {
+  assert.equal(semanaISO('2026-12-07'), '2026-S50');
+  assert.equal(semanaISO('2027-01-01'), '2026-S53');
+  assert.equal(semanaISO('2026-01-01'), '2026-S01');
+  assert.equal(semanaISO('2026-12-31'), '2026-S53');
+});

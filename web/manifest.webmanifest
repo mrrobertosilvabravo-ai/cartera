@@ -1,0 +1,17 @@
+{
+  "name": "Mi cartera",
+  "short_name": "Mi cartera",
+  "description": "Decisión semanal, momento de compra y alertas de mi cartera de ETF.",
+  "start_url": ".",
+  "scope": ".",
+  "display": "standalone",
+  "background_color": "#eef2f5",
+  "theme_color": "#1f5fd6",
+  "lang": "es",
+  "icons": [
+    { "src": "icons/icono-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icons/icono-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "icons/icono-maskable-192.png", "sizes": "192x192", "type": "image/png", "purpose": "maskable" },
+    { "src": "icons/icono-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}
