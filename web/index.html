@@ -244,6 +244,7 @@ table.reg input.nota{min-width:160px}
       <div class="q">¿Invierto esta semana?</div>
       <div class="a" id="h-dec">Calculando…</div>
       <p id="h-sub">Descargando el historial de tus fondos.</p>
+      <small id="h-cierre" style="display:block;opacity:.75;font-size:12px"></small>
       <div class="when-strip">
         <div class="eyebrow" id="w-head">¿Cuándo comprar hoy? · velas de 5 min</div>
         <div class="when-v" id="w-when">–</div>
@@ -278,7 +279,7 @@ table.reg input.nota{min-width:160px}
   <section class="sect">
     <div class="sect-head"><h2>Riesgo de caída fuerte</h2><p>Probabilidad de que tu cartera caiga en algún momento del plazo, desde el precio de hoy</p></div>
     <div class="risk" id="risk"></div>
-    <p class="foot">Se calcula con tres cosas que en la historia sí han anticipado caídas: la volatilidad reciente comparada con la de su último año, si la cartera está sobre o bajo su media de 200 días y el estado del crédito. Se buscan los días del pasado con la misma combinación y se cuenta en cuántos vino una caída de ese tamaño.</p>
+    <p class="foot">Se calcula con la volatilidad de las últimas 20 sesiones: en tu historial, cuando la bolsa se mueve más de lo habitual, las caídas de ese tamaño se vuelven más frecuentes. En las pruebas fue lo único que superó al promedio de forma estable (la tendencia y el crédito no aportaron). Un riesgo alto avisa de movimientos bruscos, no de que convenga vender o aportar menos: en tu historial, las semanas de riesgo alto fueron seguidas de mejores retornos a 12 meses que el promedio. Para no ir y volver, el riesgo de 1 mes pasa a "alto" cuando está 10 puntos sobre lo normal y vuelve a normal solo cuando baja de 7; entre ambos se mantiene el estado anterior y aparece "En el margen". Se calcula con precios de cierre: durante el día no cambia.</p>
   </section>
 
   <section class="sect">
@@ -335,7 +336,7 @@ table.reg input.nota{min-width:160px}
     <summary>Cómo se calculó la probabilidad a 1 mes</summary>
     <div class="more-body">
       <div class="scroll"><table class="t" style="min-width:560px"><thead><tr><th>Componente</th><th>Detalle</th><th class="r">Efecto</th></tr></thead><tbody id="contrib"></tbody></table></div>
-      <p class="foot">Se buscan en el historial los días con la misma combinación de tendencia (medias de 50 y 200 días), RSI y volatilidad, y se cuenta cuántas veces la cartera subió. Luego se ajusta con datos según el crédito, la amplitud, si los chips lideran y el mes del año. Con pocos casos, todo se acerca al promedio.</p>
+      <p class="foot">Señal técnica: se buscan en el historial los días con la misma combinación de tendencia (medias de 50 y 200 días), RSI y volatilidad, y se cuenta cuántas veces la cartera subió. Luego se ajusta según el crédito, la amplitud, si los chips lideran y el mes del año. Con pocos casos, todo se acerca al promedio. El panel solo la usa si, en la prueba fuera de muestra, supera al promedio histórico con 90% de confianza; si no, muestra el promedio.</p>
     </div>
   </details>
 
@@ -373,7 +374,7 @@ table.reg input.nota{min-width:160px}
       <h3 style="margin-top:8px">Fuentes de datos</h3>
       <div class="salud" id="salud"></div>
       <p class="foot" id="credits"></p>
-      <p class="foot">Versión del panel: 2026-12-05a · Supabase · <span id="cfg-src"></span></p>
+      <p class="foot">Versión del panel: 2026-12-10b · Supabase · <span id="cfg-src"></span></p>
       <p class="foot">Los precios los descarga Supabase cada 5 minutos con la bolsa abierta (Twelve Data); EIMI llega desde tu hoja de Google (Google Finance, hasta 20 min de retraso). El panel solo lee esos datos: abrirlo en varios dispositivos no gasta créditos.</p>
     </div>
   </details>

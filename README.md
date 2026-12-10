@@ -1,6 +1,6 @@
 # Mi cartera: panel y alertas
 
-Panel instalable y alertas de Telegram para la cartera de XTB (QQQM 55 %, EIMI 25 %, SMH 20 %). Es la versión en Supabase del proyecto que funcionaba en Google Apps Script (2026-10-30f), con el mismo modelo y los mismos avisos.
+Panel instalable y alertas de Telegram para la cartera de XTB (QQQM 55 %, EIMI 25 %, SMH 20 %). Es la versión en Supabase del proyecto que funcionaba en Google Apps Script (2026-10-30f). Desde la versión 2026-12-10 el modelo cambió según lo que se midió en `laboratorio/` (ver "El modelo desde el 10 de diciembre").
 
 **Qué cambió respecto de Apps Script**
 
@@ -9,7 +9,7 @@ Panel instalable y alertas de Telegram para la cartera de XTB (QQQM 55 %, EIMI 2
 | Panel en el link /exec, sin instalar, con error si hay varias cuentas de Google abiertas | Panel instalable en GitHub Pages, con inicio de sesión (como Kine Rutine) |
 | Claves escritas en el código; había que volver a pegarlas en cada actualización | Claves guardadas como secretos en Supabase; el código no tiene ninguna |
 | Pegar el código y publicar "Nueva versión" a mano | Commit y Sync en VS Code: GitHub prueba y publica solo |
-| Sin pruebas | 26 pruebas del modelo y de las alertas y 73 de las reglas de acceso, antes de cada publicación |
+| Sin pruebas | 38 pruebas del modelo y de las alertas y 73 de las reglas de acceso, antes de cada publicación |
 | El panel y el script consultaban Twelve Data por separado | Supabase descarga una vez; el panel solo lee (abrirlo en varios dispositivos no gasta créditos) |
 | Tope de 90 min diarios de los activadores de Google | Sin ese tope |
 | Si algo fallaba, solo te enterabas porque dejaban de llegar avisos | Aviso por Telegram si una fuente falla 3 veces seguidas, y estado de cada fuente en el panel |
@@ -27,9 +27,9 @@ Hoja Google ─┘   (cada 5 y 15 min)     └─> base de datos ─> panel (Git
  (EIMI)                                                      instalable, con sesión
 ```
 
-- **Cada 5 min** (`precios`): velas de 5 min y cotización de EE.UU. con Nueva York abierta, historial diario 1 vez al día, calendario de eventos y aviso de "buen momento" en semanas de adelantar.
+- **Cada 5 min** (`precios`): velas de 5 min y cotización de EE.UU. con Nueva York abierta, historial diario 1 vez al día (sin días repetidos; la primera vez completa la historia desde 1999 con los créditos que sobran), calendario de eventos y aviso de "buen momento" en semanas de adelantar.
 - **Cada 30 min** (`senales`): crédito, amplitud, dólar, petróleo y Corea.
-- **Cada 15 min** (`revisar`): decisión del lunes, cambios de recomendación, cruces de medias, caídas fuertes, eventos y sus resultados, resumen al cierre.
+- **Cada 15 min** (`revisar`): decisión del lunes, caídas fuertes del día, eventos y sus resultados. 15 minutos después del cierre de Nueva York: resumen con los "Cambios de hoy" (recomendación, diagnóstico y cruces de medias).
 - **Viernes** (`respaldo`): te manda por Telegram el registro semanal como archivo CSV (el plan gratuito de Supabase no hace copias de seguridad).
 
 El panel y las alertas usan el mismo modelo (`supabase/functions/_shared/modelo.js`) y la misma regla para combinar historial y precio en vivo (`series.js`), así que con los mismos datos dan la misma respuesta.
@@ -94,7 +94,12 @@ Las revisiones corren de lunes a viernes. Para cargar todo ahora:
 ```sql
 select privado.llamar_cartera('precios');
 ```
-Espera un minuto y repítelo (el historial baja en dos partes por el límite de Twelve Data). En **Table Editor → historial** deben quedar 10 filas. Luego:
+Espera un minuto y repítelo (el historial baja en dos partes por el límite de Twelve Data). Revisa que estén los 10 símbolos:
+```sql
+select simbolo, dia, cardinality(d) as dias, d[cardinality(d)] as ultima_fecha, c[cardinality(c)] as ultimo_cierre
+from public.historial order by simbolo;
+```
+(El **Table Editor** no puede mostrar la tabla `historial`: falla con `array_length(integer, integer)` por un error del propio editor con columnas llamadas `d`. Los datos están bien; usa la consulta.) Luego:
 ```sql
 select privado.llamar_cartera('probar');
 ```
@@ -108,6 +113,23 @@ Abre `https://mrrobertosilvabravo-ai.github.io/NOMBRE-DEL-REPOSITORIO/` y entra 
 - **Chrome y Edge** (Android y computador): botón **Instalar**.
 - **iPhone**: botón **Cómo instalar** (Safari → Compartir → Agregar a inicio). La app instalada guarda su sesión aparte de Safari: entra de nuevo desde el ícono.
 
+## El modelo desde el 10 de diciembre
+
+Lo que se midió en `laboratorio/RESULTADOS.md` con tu historial real, y cómo cambió el modelo:
+
+| Antes | Ahora | Por qué |
+|---|---|---|
+| "Sube en 1 semana / 1 mes" con la señal técnica (días parecidos + crédito, amplitud, chips y mes) | El **promedio histórico**, salvo que la señal supere al promedio con 90 % de confianza en la prueba fuera de muestra | La señal fue menos precisa que el promedio en la cartera, QQQ y SMH. El panel sigue mostrando la señal y su precisión en "Cómo se calculó" |
+| Riesgo de caída con volatilidad, media de 200 días y crédito | Solo la **volatilidad de las últimas 20 sesiones** (modelo logístico, se reentrena cada 21 días con lo ya conocido) | Fue el más preciso y el más estable en los tres; la tendencia y el crédito no aportaban y el crédito sin dato del día hacía saltar el riesgo (24 % ↔ 38 %) |
+| "Riesgo alto: aporte mínimo" | **"Riesgo alto: mantén tu aporte"** | En tu historial, las semanas de riesgo alto fueron seguidas de mejores retornos a 12 meses, y reducir el aporte rindió menos que el aporte fijo |
+| Mediana de volatilidad de toda la historia | La conocida hasta cada día | La anterior miraba el futuro y hacía optimista la calibración |
+| EEM con días repetidos (2013–2021) y la cartera desde 2012 | Sin repetidos y con historia desde 1999 (EEM desde 2003) | Para incluir 2000–2002 y 2008 en las pruebas |
+| La recomendación, las probabilidades y el diagnóstico se recalculaban con cada precio en vivo (cada 5 min en el panel) | **Solo con precios de cierre**: el precio de hoy cuenta desde las 16:15 de Nueva York. Durante el día no cambian | Un movimiento pequeño cerca de un umbral daba vuelta la indicación |
+| Riesgo alto si está 10 pts sobre lo normal | **Con margen**: entra a +10 pts y sale solo bajo +7; entre ambos se mantiene el estado y se muestra "En el margen" | Con tus datos, los cambios de estado bajan de 2,9 a 1,4 al año |
+| "¿Cuándo comprar hoy?" (velas de 5 min) siempre visible y cambiando con cada vela | Solo en semanas de adelantar, y un estado nuevo debe durar 15 minutos | Las medias de 5 min se cruzan muchas veces al día |
+
+Además: un cambio de recomendación, el diagnóstico y los cruces de medias se informan una vez, en el resumen del cierre; "Caída fuerte hoy" solo usa precios del mismo día (antes, el lunes temprano avisaba la caída del viernes); el IPC ya no muestra "NaN" cuando el BLS no publicó un mes.
+
 ## Comparación con Apps Script (1 a 2 semanas)
 
 Durante la comparación funcionan los dos sistemas. Los mensajes nuevos empiezan con **[Supabase]**. Compara:
@@ -116,6 +138,15 @@ Durante la comparación funcionan los dos sistemas. Los mensajes nuevos empiezan
 - los resultados de la Fed, del IPC y del empleo.
 
 Pueden diferir en décimas porque cada sistema toma el precio en un minuto distinto. Una decisión distinta con los mismos precios sería un error: avísame.
+
+### Publicar el cambio del 10 de diciembre
+El modelo nuevo hace que los dos sistemas digan cosas distintas a propósito, así que se publica al apagar Apps Script, no antes:
+1. Miércoles 9: compara el resultado de la Fed de los dos sistemas (es lo último que faltaba comparar).
+2. Jueves 10: apaga Apps Script (pasos de abajo).
+3. En VS Code: **Commit** → **Sync Changes**. Espera el visto verde en **Actions**.
+4. En Supabase: `select privado.llamar_cartera('probar');` → debe llegar el mensaje de prueba con "(promedio histórico)" en 1 semana y 1 mes.
+5. Esa misma tarde, con Nueva York cerrada, la función completa la historia hacia atrás (unos 10 a 20 créditos, una sola vez). Al día siguiente revisa con la consulta del paso 8 que los símbolos partan en 1999 (EEM en 2003, BNO en 2010).
+6. Exporta de nuevo `laboratorio/datos.csv` y repite el laboratorio con la historia larga (ver "Pendiente").
 
 ### Apagar Apps Script cuando todo coincida
 1. En el script antiguo, ejecuta `detener` (borra todos los activadores, también el de EIMI).
@@ -147,11 +178,11 @@ Para probar en el computador: `npm test` (pruebas) y `npm run panel` (panel en h
 
 ## Límites del plan gratuito
 - Supabase: 2 proyectos activos, 500 MB de base de datos (esto usa menos de 5 MB), 5 GB de transferencia al mes, sin copias de seguridad (por eso el respaldo del viernes).
-- Twelve Data: 800 créditos al día y 8 por minuto. El sistema usa unos 420 al día en total, sin importar cuántos dispositivos abran el panel.
-- Las funciones de Supabase tienen 2 segundos de procesador por llamada; cada revisión usa ~60 ms.
+- Twelve Data: 800 créditos al día y 8 por minuto. El sistema usa unos 420 al día en total, sin importar cuántos dispositivos abran el panel (y una sola vez, unos 10 a 20 más para completar la historia desde 1999).
+- Las funciones de Supabase tienen 2 segundos de procesador por llamada; cada revisión usa ~80 ms (~170 ms con la historia desde 1999).
 
-## Pendiente después de la comparación
-- **Corregir la mediana de volatilidad del modelo.** Para decir si la volatilidad está "alta" o "baja", la probabilidad de subida usa la mediana de toda la historia, incluidos días posteriores a cada fecha que se prueba. Eso hace un poco optimista la "calibración honesta". La prueba `probabilidad de subida: no usa datos del futuro` está marcada como pendiente (TODO) y pasará cuando se corrija. Se deja para después de la comparación, para poder comparar decisión por decisión con Apps Script.
+## Pendiente
+- **Repetir el laboratorio con la historia desde 1999** (exportar de nuevo `datos.csv` unos días después de publicar). Sobre todo la sección 4 ("¿conviene aportar más con riesgo alto?"): el período medido no incluye 2000–2002 ni, para la cartera, 2008. Hasta entonces la regla es mantener el aporte, no aumentarlo.
 - `actions/deploy-pages@v4` usa Node.js 20, que GitHub marcó como obsoleto (igual que en Kine Rutine). Cambiarlo cuando salga una versión nueva.
 
 ## Estructura
@@ -177,10 +208,22 @@ herramientas/       preparar y mostrar el panel en el computador
 
 ## Avance
 
+### 10 de diciembre de 2026 (mismo cambio, sin publicar todavía)
+- Sin cambios bruscos: recomendación, probabilidades, riesgo y diagnóstico solo con precios de cierre (panel y alertas); el resumen del cierre llega a las 18:16 (hora de Chile en diciembre), después de la última vela.
+- Riesgo alto con margen (+10 / +7) y aviso "En el margen" en el panel y en el resumen de Telegram. Con tus datos al 4 de diciembre: riesgo alto desde el 5 de noviembre, fuera del margen (45 % frente a 24 % normal).
+- "¿Cuándo comprar hoy?" solo en semanas de adelantar, con estados que deben durar 15 minutos.
+- 41 pruebas de modelo y alertas.
+
+### 7 de diciembre de 2026 (para publicar el jueves 10)
+- Modelo 2026-12-10 (ver "El modelo desde el 10 de diciembre"). Con tus datos al 4 de diciembre: la señal de dirección no pasa la compuerta (confianza 6 % a 1 mes) y el riesgo sí (97 %); con la volatilidad en el percentil 98, la decisión sería "Riesgo alto: mantén tu aporte".
+- Alertas: recomendación confirmada en dos revisiones, "Cambios de hoy" al cierre, caída fuerte solo con precios del día, IPC/empleo leídos por mes, historial sin repetidos y con historia antigua.
+- Resuelto el pendiente de la mediana de volatilidad: la prueba `probabilidad de subida: no usa datos del futuro` ya pasa.
+- 38 pruebas de modelo y alertas, 73 de reglas de acceso, `deno check` de la función y el panel probado contra un Supabase simulado.
+
 ### 5 de diciembre de 2026
 - Migración de Apps Script a Supabase escrita y probada, sin publicar todavía.
 - Modelo separado en un archivo compartido. Da exactamente lo mismo que el original en tres series de prueba; el cálculo de riesgo pasó de ~200 ms a ~10 ms con el mismo resultado.
-- Hallazgo: la mediana de volatilidad mira el futuro (ver "Pendiente").
+- Hallazgo: la mediana de volatilidad mira el futuro (resuelto el 7 de diciembre).
 - 26 pruebas de modelo y alertas (decisión del lunes, caída fuerte, Fed, IPC, señal de vida, precio de Londres, cambios de horario, ajustes) y 73 pruebas de reglas de acceso en PostgreSQL 16.
 - Panel probado en Chrome de escritorio y en tamaño de iPhone contra un Supabase simulado: inicio de sesión, decisión igual a la de las alertas, registro semanal, ajustes, instalación y modo sin conexión.
 - Falta: pasos 1 a 10 de "Ponerlo en marcha" y la comparación con Apps Script.

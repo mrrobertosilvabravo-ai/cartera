@@ -3,18 +3,37 @@
  * Lo comparten el panel (navegador), las funciones de Supabase (Deno) y las
  * pruebas (Node), así que los tres dan la misma respuesta con los mismos datos.
  *
- * Es el modelo de la versión de Google Apps Script (2026-10-30f) sin cambios
- * de cálculo. Única diferencia: riskAnalyze obtiene la mediana móvil de la
- * volatilidad con una ventana ordenada (mismo resultado, mucho más rápido).
- * La prueba pruebas/modelo.test.mjs compara ambos modelos.
+ * Versión 2026-12-10. Cambios respecto del modelo de Apps Script (2026-10-30f),
+ * decididos con el laboratorio (laboratorio/RESULTADOS.md):
+ *   - analyze: los estados del pasado usan la mediana de volatilidad conocida
+ *     hasta ese día (antes, la de toda la historia: miraba el futuro).
+ *   - analyze: la probabilidad mostrada es el promedio histórico, salvo que la
+ *     señal técnica supere al promedio con 90 % de confianza (compuerta).
+ *   - riskAnalyze: probabilidad de caída según el nivel de volatilidad de las
+ *     últimas 20 sesiones (modelo logístico), en vez de estados con crédito.
+ *   - calibration: agrega "conf", la probabilidad de que la precisión sea
+ *     mayor que cero (bootstrap por bloques de 63 días).
+ *   - decision y backtest: con riesgo alto se mantiene el aporte.
+ *   - riskAnalyze: "riesgo alto" con margen: entra a +10 pts sobre lo normal y
+ *     sale bajo +7 (entre ambos se mantiene el estado anterior y se avisa).
+ *   - intraday: un estado de las velas de 5 min debe durar 3 velas (15 min)
+ *     antes de reemplazar al anterior.
+ * Lo que no cambió (indicadores, diagnóstico, intradía, largo plazo) da los
+ * mismos resultados que antes: lo comprueba pruebas/modelo.test.mjs.
  * ===================================================================== */
 export const MODEL = (function(){
   var K_CORE = 50, K_FEAT = 150, K_MONTH = 600, DAMP = 0.5;
+  // Confianza mínima para que una señal entre a la decisión, y bootstrap que la mide.
+  var CONF_MIN = 0.9, BLOQUE = 63, REMUESTREOS = 400;
+  // Riesgo alto con margen: entra a +10 pts sobre lo normal y sale solo bajo +7.
+  var RIESGO_ENTRA = 0.10, RIESGO_SALE = 0.07;
   function sma(c,n){var o=new Array(c.length).fill(null),s=0;for(var i=0;i<c.length;i++){s+=c[i];if(i>=n)s-=c[i-n];if(i>=n-1)o[i]=s/n;}return o;}
   function ema(c,n){var o=new Array(c.length).fill(null),k=2/(n+1),e=c[0];for(var i=0;i<c.length;i++){e=i?c[i]*k+e*(1-k):c[i];o[i]=e;}return o;}
   function rsi(c,n){n=n||14;var o=new Array(c.length).fill(null),g=0,l=0;for(var i=1;i<c.length;i++){var d=c[i]-c[i-1],up=Math.max(d,0),dn=Math.max(-d,0);if(i<=n){g+=up;l+=dn;if(i===n){g/=n;l/=n;o[i]=l===0?100:100-100/(1+g/l);}}else{g=(g*(n-1)+up)/n;l=(l*(n-1)+dn)/n;o[i]=l===0?100:100-100/(1+g/l);}}return o;}
   function vol20(c){var o=new Array(c.length).fill(null);for(var i=20;i<c.length;i++){var s=0,s2=0;for(var j=i-19;j<=i;j++){var r=Math.log(c[j]/c[j-1]);s+=r;s2+=r*r;}var m=s/20;o[i]=Math.sqrt(Math.max(s2/20-m*m,0))*Math.sqrt(252);}return o;}
   function median(a){var b=a.filter(function(x){return x!=null;}).sort(function(x,y){return x-y;});return b.length?b[Math.floor(b.length/2)]:null;}
+  // Mediana de lo conocido hasta cada día (sin mirar el futuro). En el último día es igual a median().
+  function medianaExpansiva(v){var o=new Array(v.length).fill(null),w=[];for(var i=0;i<v.length;i++){var x=v[i];if(x!=null){var lo=0,hi=w.length;while(lo<hi){var m=(lo+hi)>>1;if(w[m]<x)lo=m+1;else hi=m;}w.splice(lo,0,x);}o[i]=w.length?w[Math.floor(w.length/2)]:null;}return o;}
   function logit(p){p=Math.min(.999,Math.max(.001,p));return Math.log(p/(1-p));}
   function sigm(x){return 1/(1+Math.exp(-x));}
   function mapOf(s){var m={};for(var i=0;i<s.d.length;i++)m[s.d[i]]=s.c[i];return m;}
@@ -39,8 +58,8 @@ export const MODEL = (function(){
     var s=S[sym];if(!s||s.c.length<260)return null;
     var c=s.c,d=s.d,N=c.length;
     var m50=sma(c,50),m200=sma(c,200),r=rsi(c),v=vol20(c),e12=ema(c,12),e26=ema(c,26);
-    var macd=c.map(function(_,i){return e12[i]-e26[i];}),sg=ema(macd,9),vmed=median(v);
-    function core(i){return (c[i]>m50[i]?1:0)+""+(c[i]>m200[i]?1:0)+(r[i]<35?0:r[i]>65?2:1)+(v[i]>vmed?1:0);}
+    var macd=c.map(function(_,i){return e12[i]-e26[i];}),sg=ema(macd,9),vme=medianaExpansiva(v),vmed=vme[N-1];
+    function core(i){return (c[i]>m50[i]?1:0)+""+(c[i]>m200[i]?1:0)+(r[i]<35?0:r[i]>65?2:1)+(v[i]>vme[i]?1:0);}
     function fstate(f,i){var x=F[f];if(!x)return null;var st=x.map[d[i]];return st==null?null:st;}
     function month(i){return +d[i].slice(5,7);}
     // contadores incrementales
@@ -64,6 +83,8 @@ export const MODEL = (function(){
     }
     // al final, add() incluyó todo j<=N-1-hz: es el modelo con toda la historia
     var i0=N-1,now=predict(i0);
+    // Compuerta: la señal técnica solo reemplaza al promedio si lo supera con confianza.
+    var calib=calibration([cal]),usa=!!(calib&&calib.conf>=CONF_MIN);
     var mom20=(c[i0]/c[i0-20]-1)*100,h=macd[i0]-sg[i0];
     var sigs=[
       {k:"m50",t:"Tendencia corta (media 50)",s:c[i0]>m50[i0]?1:-1,v:m50[i0]},
@@ -75,7 +96,7 @@ export const MODEL = (function(){
     ];
     var L=(cr[core(i0)]||[]).length>=60?cr[core(i0)]:allR,moves=moveStats(L);moves.fromState=L!==allR;
     return {sym:sym,d:d,c:c,m50:m50,m200:m200,last:c[i0],prev:c[i0-1],chg1:(c[i0]/c[i0-1]-1)*100,moves:moves,
-      p:now.p,pc:now.pc,base:now.base,n:now.n,up:now.up,parts:now.parts,sigs:sigs,
+      p:usa?now.p:now.base,pEstado:now.p,usaSenal:usa,calib:calib,pc:now.pc,base:now.base,n:now.n,up:now.up,parts:now.parts,sigs:sigs,
       slow:sigs[0].s+sigs[1].s,fast:sigs[2].s+sigs[3].s,above50:c[i0]>m50[i0],above200:c[i0]>m200[i0],cal:cal};
   }
   function q(sorted,p){if(!sorted.length)return null;var x=(sorted.length-1)*p,lo=Math.floor(x),hi=Math.ceil(x);return sorted[lo]+(sorted[hi]-sorted[lo])*(x-lo);}
@@ -160,51 +181,72 @@ export const MODEL = (function(){
     if(hv.length)R.push(list(hv)+" con volatilidad alta: los movimientos diarios son más bruscos de lo normal.");
     return {label:L,tone:T,summary:S,reasons:R,slow:slow,fast:fast,items:items.map(function(x){return {name:x.name,slow:(x.r.sigs[0].s+x.r.sigs[1].s)/2,fast:(x.r.sigs[2].s+x.r.sigs[3].s)/2,w:x.w};})};
   }
-  // Riesgo de caída fuerte: probabilidad de que en algún momento del plazo el precio caiga "thr" o más desde hoy
+  // Riesgo de caída fuerte: probabilidad de que en algún momento del plazo el precio caiga "thr" o más desde hoy.
+  // Modelo logístico con una sola variable, el logaritmo de la volatilidad de 20 sesiones: en el laboratorio
+  // fue el más preciso y el más estable (cartera, QQQ y SMH). Se reentrena cada 21 días con lo ya conocido.
   function riskAnalyze(sym,S,hz,thr,F){
     var s=S[sym];if(!s||s.c.length<500)return null;
-    var c=s.c,d=s.d,N=c.length,m200=sma(c,200),v=vol20(c),vs=new Array(N).fill(null);
-    // Mediana móvil de 252 días de la volatilidad. Igual que antes (ordenar la ventana completa
-    // cada día), pero con una ventana ordenada que se actualiza: mismo resultado, ~20 veces más rápido.
-    var win=null;
-    function sacar(x){if(x==null)return;var lo=0,hi=win.length;while(lo<hi){var m=(lo+hi)>>1;if(win[m]<x)lo=m+1;else hi=m;}if(win[lo]===x)win.splice(lo,1);else{var k=win.indexOf(x);if(k>=0)win.splice(k,1);}}
-    function poner(x){if(x==null)return;var lo=0,hi=win.length;while(lo<hi){var m=(lo+hi)>>1;if(win[m]<x)lo=m+1;else hi=m;}win.splice(lo,0,x);}
-    for(var i=272;i<N;i++){
-      if(!win)win=v.slice(i-251,i+1).filter(function(x){return x!=null;}).sort(function(a,b){return a-b;});
-      else{sacar(v[i-252]);poner(v[i]);}
-      var med=win[Math.floor(win.length/2)];vs[i]=v[i]>med*1.25?2:v[i]<med*.85?0:1;}
-    var cred=F&&F.credito?F.credito.map:null;
-    function st(i){var cr=cred?cred[d[i]]:null;return vs[i]+""+(c[i]>m200[i]?1:0)+(cr==null?"x":cr);}
+    var c=s.c,d=s.d,N=c.length,m200=sma(c,200),v=vol20(c),INI=272,MIN=400,CADA=21,LAMBDA=10;
     var out=new Array(N).fill(null);
     for(var j=0;j+hz<N;j++){var mn=Infinity;for(var k=j+1;k<=j+hz;k++)if(c[k]<mn)mn=c[k];out[j]=mn/c[j]-1<=thr?1:0;}
-    var cnt={},bn=0,bu=0,K=40,cal=[];
-    function predict(i){var base=bn?bu/bn:.2,t=cnt[st(i)]||[0,0];return {p:(t[1]+K*base)/(t[0]+K),base:base,n:t[0],ev:t[1]};}
-    for(var i2=272;i2<N;i2++){var j2=i2-hz;if(j2>=272&&out[j2]!=null){bn++;bu+=out[j2];var kk=st(j2);(cnt[kk]=cnt[kk]||[0,0]);cnt[kk][0]++;cnt[kk][1]+=out[j2];}
-      if(bn>=400&&out[i2]!=null)cal.push([predict(i2).p,out[i2],bu/bn,i2]);}
-    var i0=N-1,now=predict(i0),cr0=cred?cred[d[i0]]:null;
-    return {p:now.p,base:now.base,n:now.n,ev:now.ev,cal:cal,thr:thr,hz:hz,
-      state:{vol:vs[i0],trend:c[i0]>m200[i0]?1:0,credit:cr0==null?null:cr0},calib:calibration([cal],[0,.1,.2,.3,.4,.5,1])};
+    var xs=[],ys=[],w0=0,w1=0,mu=0,sd=1,hay=false,bn=0,bu=0,cal=[];
+    function ajustar(){
+      var n=xs.length,a=0,b=0,q;for(q=0;q<n;q++)a+=xs[q];mu=a/n;for(q=0;q<n;q++)b+=(xs[q]-mu)*(xs[q]-mu);sd=Math.sqrt(b/n)||1;
+      for(var it=0;it<25;it++){var g0=0,g1=0,h00=0,h01=0,h11=0;
+        for(q=0;q<n;q++){var z=(xs[q]-mu)/sd,p=sigm(w0+w1*z),r=p*(1-p),e=p-ys[q];g0+=e;g1+=e*z;h00+=r;h01+=r*z;h11+=r*z*z;}
+        g1+=LAMBDA*w1;h11+=LAMBDA;var det=h00*h11-h01*h01;if(!det)break;
+        var d0=(h11*g0-h01*g1)/det,d1=(h00*g1-h01*g0)/det;w0-=d0;w1-=d1;
+        if(Math.abs(d0)<1e-10&&Math.abs(d1)<1e-10)break;}   // parte del ajuste anterior: converge en 2 o 3 pasos
+      hay=true;
+    }
+    function pred(i){return hay&&v[i]?sigm(w0+w1*(Math.log(v[i])-mu)/sd):(bn?bu/bn:.2);}
+    var alto=false,desde=null;
+    for(var i=INI;i<N;i++){
+      var j2=i-hz;if(j2>=INI&&out[j2]!=null&&v[j2]){bn++;bu+=out[j2];xs.push(Math.log(v[j2]));ys.push(out[j2]);}
+      if(bn>=MIN&&(i-INI)%CADA===0)ajustar();
+      if(!hay)continue;
+      var pi=pred(i),dd=pi-bu/bn;
+      if(out[i]!=null)cal.push([pi,out[i],bu/bn,i]);
+      // Estado con margen, día a día: así el panel y las alertas llegan al mismo estado sin guardar nada.
+      if(dd>=RIESGO_ENTRA){if(!alto)desde=i;alto=true;}else if(dd<RIESGO_SALE){if(alto)desde=i;alto=false;}
+    }
+    var i0=N-1,vh=v.filter(function(x){return x!=null;}).sort(function(a,b){return a-b;}),bajo=0;
+    while(bajo<vh.length&&vh[bajo]<v[i0])bajo++;
+    var pct=vh.length?bajo/vh.length:.5;
+    var p0=pred(i0),b0=bn?bu/bn:.2;
+    return {p:p0,base:b0,n:bn,ev:bu,cal:cal,thr:thr,hz:hz,alto:alto,margen:p0-b0>=RIESGO_SALE&&p0-b0<RIESGO_ENTRA,desde:desde!=null?d[desde]:null,
+      state:{vol:pct>=2/3?2:pct<1/3?0:1,volPct:pct,volAnual:v[i0],trend:c[i0]>m200[i0]?1:0},calib:calibration([cal],[0,.1,.2,.3,.4,.5,1])};
   }
   // Regla semanal "en bruto" (sin filtro de precisión): la usa la simulación histórica
   function decideRaw(w,m,rm){
-    if(rm&&rm.p-rm.base>=.10)return "riesgo";
+    if(rm&&(rm.alto!=null?rm.alto:rm.p-rm.base>=RIESGO_ENTRA))return "riesgo";
     if(w&&m){var d1=w.p-w.base,d2=m.p-m.base;if(d1>=.05||(d1>=.03&&d2>=.03))return "adelantar";if(d1<=-.05&&d2<=-.03)return "minimo";}
     return "normal";
   }
+  // Texto cuando el riesgo está entre +7 y +10 pts sobre lo normal: el estado no cambia hasta salir de ese margen.
+  function margenRiesgo(rm){
+    if(!rm||!rm.margen)return "";
+    var dl=Math.floor((rm.p-rm.base)*1000+1e-9)/10,f=function(x){return x.toFixed(1).replace(".",",");};
+    return rm.alto?"En el margen: está "+f(dl)+" pts sobre lo normal; sigue como riesgo alto hasta que baje de "+Math.round(RIESGO_SALE*100)+" pts."
+      :"En el margen: está "+f(dl)+" pts sobre lo normal; pasa a riesgo alto si llega a "+Math.round(RIESGO_ENTRA*100)+" pts.";
+  }
+  // ¿La señal supera al promedio con confianza? (usa la compuerta de analyze o, si no viene, su calibración)
+  function confiable(x){return !!x&&(x.usaSenal!=null?x.usaSenal:!!(x.cal&&x.cal.conf>=CONF_MIN));}
   function decision(w,m,evSoon,rm){
     if(!w||!m)return null;
-    var useDir=(w.cal&&w.cal.skill>0)||(m.cal&&m.cal.skill>0),useRisk=!!(rm&&rm.calib&&rm.calib.skill>0);
+    var useDir=confiable(w)||confiable(m),useRisk=!!(rm&&rm.calib&&rm.calib.conf>=CONF_MIN);
     var code=decideRaw(useDir?w:null,useDir?m:null,useRisk?rm:null),out;
-    if(code==="riesgo")out=["Riesgo alto: aporte mínimo","t-bad","La probabilidad de una caída de "+Math.round(-rm.thr*100)+"% o más este mes es "+Math.round(rm.p*100)+"%, "+Math.round((rm.p-rm.base)*100)+" puntos sobre lo normal. Invierte solo el aporte base y guarda el tramo extra: si la caída llega, comprarás más barato."];
+    if(code==="riesgo")out=["Riesgo alto: mantén tu aporte","t-warn","La probabilidad de una caída de "+Math.round(-rm.thr*100)+"% o más este mes es "+Math.round(rm.p*100)+"%, "+Math.round((rm.p-rm.base)*100)+" puntos sobre lo normal: vienen movimientos bruscos. En tu historial, las semanas así fueron buenas para comprar a 12 meses, y reducir el aporte rindió menos que el aporte fijo. Haz tu aporte habitual y no vendas por la volatilidad."+(rm.margen?" "+margenRiesgo(rm):"")];
     else if(code==="adelantar")out=["Buena semana para adelantar","t-good","Las condiciones actuales han sido históricamente más favorables que el promedio. Si tienes un tramo pendiente, esta semana es buen momento."];
     else if(code==="minimo")out=["Semana débil: aporte mínimo","t-bad","Las condiciones han sido históricamente menos favorables que el promedio. Invierte solo el aporte semanal base y deja el tramo extra para la próxima revisión."];
-    else if(!useDir&&!useRisk)out=["Aporte normal","t-na","En tu historial, ni las señales de dirección ni las de riesgo han superado al promedio. Sigue tu calendario de aportes sin intentar adivinar la semana."];
-    else out=["Aporte normal","t-warn","Las señales no se apartan mucho de lo normal. Haz tu aporte semanal habitual."];
-    if(evSoon)out[2]+=" Ojo: hay un evento importante en 2 días o menos; si quieres, espera a que pase para el tramo extra.";
+    else if(!useDir)out=["Aporte normal","t-na","Ninguna señal de dirección supera al promedio con confianza. Sigue tu calendario de aportes sin intentar adivinar la semana."];
+    else out=["Aporte normal","t-na","Las señales no se apartan mucho de lo normal. Haz tu aporte semanal habitual."];
+    if(evSoon)out[2]+=code==="adelantar"?" Ojo: hay un evento importante en 2 días o menos; si quieres, espera a que pase para el tramo extra.":" Ojo: hay un evento importante en 2 días o menos; puede haber más volatilidad, pero no cambia tu aporte.";
     return out;
   }
-  // Simulación: aporte fijo semanal frente a la regla del panel y a "comprar en caídas", con el mismo dinero
-  function backtest(s,cw,cm,crm){
+  // Simulación: aporte fijo semanal frente a la regla del panel y a "comprar en caídas", con el mismo dinero.
+  // usaDir: si la señal de dirección pasa la compuerta (si no, la regla es el aporte fijo).
+  function backtest(s,cw,cm,crm,usaDir){
     var mp=function(cal){var o={};(cal||[]).forEach(function(x){o[x[3]]={p:x[0],base:x[2]};});return o;};
     var W=mp(cw),M=mp(cm),RM=mp(crm),c=s.c,d=s.d,N=c.length;
     var idx=Object.keys(W).map(Number).filter(function(i){return M[i]&&RM[i];}).sort(function(a,b){return a-b;});if(idx.length<100)return null;
@@ -218,8 +260,8 @@ export const MODEL = (function(){
     for(var i=start;i<=end;i+=5){
       var p=c[i];weeks++;
       st.dca.r+=1;buy(st.dca,1,p);
-      st.regla.r+=1;var code=W[i]&&M[i]&&RM[i]?decideRaw(W[i],M[i],RM[i]):"normal";
-      if(code==="adelantar"){buy(st.regla,st.regla.r,p);st.regla.ad++;}else if(code==="minimo"||code==="riesgo"){buy(st.regla,.5,p);st.regla.mi++;}else buy(st.regla,1,p);
+      st.regla.r+=1;var code=usaDir&&W[i]&&M[i]?decideRaw(W[i],M[i],null):"normal";   // con riesgo alto se mantiene el aporte
+      if(code==="adelantar"){buy(st.regla,st.regla.r,p);st.regla.ad++;}else if(code==="minimo"){buy(st.regla,.5,p);st.regla.mi++;}else buy(st.regla,1,p);
       st.caidas.r+=1;var hi=Math.max.apply(null,c.slice(Math.max(0,i-63),i+1));
       if(p/hi-1<=-.05){buy(st.caidas,st.caidas.r,p);st.caidas.ad++;}else buy(st.caidas,.5,p);
       var rk=RM[i],alto=!!(rk&&rk.p-rk.base>=.10),normal=!!(rk&&rk.p-rk.base<.05);
@@ -250,7 +292,16 @@ export const MODEL = (function(){
       for(var k=0;k<bins.length;k++)if(p>=bins[k].lo&&p<bins[k].hi){bins[k].n++;bins[k].sp+=p;bins[k].su+=o;break;}});
     // acierto direccional cuando el modelo se aparta del promedio
     var conf=all.filter(function(x){return Math.abs(x[0]-x[2])>=.05;});
-    return {n:all.length,brier:B/all.length,brier0:B0/all.length,skill:1-B/B0,bins:bins.filter(function(b){return b.n>0;}),confN:conf.length};
+    return {n:all.length,brier:B/all.length,brier0:B0/all.length,skill:1-B/B0,conf:confianza(all),bins:bins.filter(function(b){return b.n>0;}),confN:conf.length};
+  }
+  // Probabilidad de que la precisión sea mayor que cero. Los días seguidos comparten futuro, así que se
+  // remuestrean bloques de 63 días (bootstrap circular). Semilla fija: el panel y las alertas dan lo mismo.
+  function confianza(all){
+    var N=all.length;if(N<BLOQUE*3)return 0;
+    var a=[0],b=[0];for(var i=0;i<2*N;i++){var x=all[i%N];a.push(a[i]+(x[0]-x[1])*(x[0]-x[1]));b.push(b[i]+(x[2]-x[1])*(x[2]-x[1]));}
+    var semilla=12345,rnd=function(){semilla=(semilla*16807)%2147483647;return semilla/2147483647;},nb=Math.ceil(N/BLOQUE),pos=0;
+    for(var k=0;k<REMUESTREOS;k++){var B=0,B0=0;for(var q=0;q<nb;q++){var s0=Math.floor(rnd()*N);B+=a[s0+BLOQUE]-a[s0];B0+=b[s0+BLOQUE]-b[s0];}if(B<B0)pos++;}
+    return pos/REMUESTREOS;
   }
   function portfolio(res,w){
     var ok=res.filter(function(x){return x.r;});if(!ok.length)return null;
@@ -330,16 +381,19 @@ export const MODEL = (function(){
     function down(i){return e9[i]<e21[i]&&h[i]<=h[i-1];}
     function velas(cond,fin){var L=[];for(var i=40;i<N-1;i++){if(!cond(i)||cond(i-1))continue;var k=1;while(k<78&&i+k<N&&!fin(i+k))k++;if(i+k<N)L.push(k);}
       L.sort(function(a,b){return a-b;});return L.length>=6?{b:L[Math.floor(L.length/2)],n:L.length}:null;}
-    var i=N-1,crossUp=false;for(var k=0;k<3;k++)if(e9[i-k]>e21[i-k]&&e9[i-k-1]<=e21[i-k-1])crossUp=true;
-    var st,est=null;
-    if(over(i)){st="sobrecompra";est=velas(over,function(j){return c[j]<=m20[j];});}
-    else if(e9[i]<e21[i]&&!(h[i]>h[i-1]&&h[i-1]>h[i-2])){st="bajista";est=velas(function(j){return e9[j]<e21[j]&&!(h[j]>h[j-1]&&h[j-1]>h[j-2]);},function(j){return e9[j]>e21[j];});}
-    else if(e9[i]<e21[i])st="girando";else if(crossUp)st="cruce";else if(c[i]<=m20[i]||r[i]<50)st="retroceso";else st="alza";
+    function cruzo(i){for(var k=0;k<3;k++)if(e9[i-k]>e21[i-k]&&e9[i-k-1]<=e21[i-k-1])return true;return false;}
+    function bajando(j){return e9[j]<e21[j]&&!(h[j]>h[j-1]&&h[j-1]>h[j-2]);}
+    function estado(j){return over(j)?"sobrecompra":bajando(j)?"bajista":e9[j]<e21[j]?"girando":cruzo(j)?"cruce":c[j]<=m20[j]||r[j]<50?"retroceso":"alza";}
+    // Un estado nuevo reemplaza al anterior solo si dura 3 velas seguidas (15 min): evita el ida y vuelta.
+    var i=N-1,raw=[],st=null,est=null;
+    for(var j=40;j<N;j++){raw[j]=estado(j);if(st===null||(raw[j]!==st&&raw[j-1]===raw[j]&&raw[j-2]===raw[j]))st=raw[j];}
+    if(st==="sobrecompra")est=velas(over,function(j){return c[j]<=m20[j];});
+    else if(st==="bajista")est=velas(bajando,function(j){return e9[j]>e21[j];});
     var day=T[i].slice(0,10),i0=T.indexOf(T.filter(function(t){return t.slice(0,10)===day;})[0]),hm=function(t){return (+t.slice(11,13))*60+(+t.slice(14,16));};
     var per={};syms.forEach(function(s){var ts=series[s].t,cs=series[s].c,n=ts.length,prev=null;for(var j=n-1;j>=0;j--)if(ts[j].slice(0,10)<ts[n-1].slice(0,10)){prev=cs[j];break;}
       per[s]={p:cs[n-1],pc:prev?(cs[n-1]/prev-1)*100:null,date:ts[n-1].slice(0,10),t:ts[n-1]};});
     var lastT=hm(T[i])+5;
-    return {st:st,est:est?{min:est.b*5,n:est.n}:null,ind:{tend:e9[i]>e21[i]?1:-1,imp:h[i]>h[i-1]?1:-1,rsi:r[i],pb:pb(i)},
+    return {st:st,ahora:raw[i],est:est?{min:est.b*5,n:est.n}:null,ind:{tend:e9[i]>e21[i]?1:-1,imp:h[i]>h[i-1]?1:-1,rsi:r[i],pb:pb(i)},
       dayChg:i0>0?(c[i]/c[i0-1]-1)*100:null,h1Chg:i>=12?(c[i]/c[i-12]-1)*100:null,day:day,sinceOpen:lastT-570,toClose:960-lastT,t:T,c:c,per:per};
   }
   function fmtMin(m){return m<60?m+" min":Math.floor(m/60)+" h"+(m%60?" "+m%60+" min":"");}
@@ -355,6 +409,6 @@ export const MODEL = (function(){
     if(I.sinceOpen<30&&I.sinceOpen>=0)M[2]+=" Ojo: los primeros 30 minutos tras la apertura suelen ser muy volátiles.";
     return M;
   }
-  return {intraday:intraday,intradayMsg:intradayMsg,fmtMin:fmtMin,shortTerm:shortTerm,timing:timing,riskAnalyze:riskAnalyze,backtest:backtest,diagnose:diagnose,CAL_URL:CAL_URL,parseCalendar:parseCalendar,decision:decision,analyze:analyze,features:features,portfolioSeries:portfolioSeries,longTerm:longTerm,calibration:calibration,portfolio:portfolio,pattern:pattern,logit:logit,sigm:sigm};
+  return {CONF_MIN:CONF_MIN,RIESGO_ENTRA:RIESGO_ENTRA,RIESGO_SALE:RIESGO_SALE,margenRiesgo:margenRiesgo,confianza:confianza,intraday:intraday,intradayMsg:intradayMsg,fmtMin:fmtMin,shortTerm:shortTerm,timing:timing,riskAnalyze:riskAnalyze,backtest:backtest,diagnose:diagnose,CAL_URL:CAL_URL,parseCalendar:parseCalendar,decision:decision,analyze:analyze,features:features,portfolioSeries:portfolioSeries,longTerm:longTerm,calibration:calibration,portfolio:portfolio,pattern:pattern,logit:logit,sigm:sigm};
 })();
 

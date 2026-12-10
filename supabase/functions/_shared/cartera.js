@@ -13,7 +13,7 @@
  ******************************************************************/
 import { MODEL } from './modelo.js';
 import { crearReloj, semanaISO } from './horario.js';
-import { seriesConVivo, vivoDesdeVelas } from './series.js';
+import { seriesConVivo, vivoAlCierre, vivoDesdeVelas } from './series.js';
 import { AJUSTES_POR_DEFECTO, validarAjustes } from './ajustes.js';
 
 export const CHILE = 'America/Santiago', NY = 'America/New_York';
@@ -32,6 +32,33 @@ export const SENALES = ['HYG', 'IEF', 'RSP', 'SPY', 'UUP', 'BNO', 'EWY'];  // co
 export const VELAS = MIS_ETF.map((e) => (e.bolsa === 'EEUU' ? e.simbolo : e.ref));            // QQQM, EEM, SMH
 export const COTIZAR = MIS_ETF.map((e) => e.ref).filter((s) => VELAS.indexOf(s) < 0);        // QQQ
 export const LIMITE_DIA = 800, LIMITE_MINUTO = 8;
+export const HISTORIA_DESDE = '1999-01-01';   // hasta dónde se completa la historia hacia atrás
+
+// Quita fechas repetidas (Twelve Data entrega EEM con días duplicados); queda el último valor de cada fecha.
+export function sinRepetidos(d, c) {
+  const D = [], C = [];
+  for (let i = 0; i < d.length; i++) {
+    if (!isFinite(c[i]) || c[i] <= 0) continue;
+    if (D.length && D[D.length - 1] === d[i]) { C[C.length - 1] = c[i]; continue; }
+    if (D.length && d[i] < D[D.length - 1]) continue;   // fuera de orden: se ignora
+    D.push(d[i]); C.push(c[i]);
+  }
+  return { d: D, c: C };
+}
+// Une lo guardado con lo recién descargado: lo nuevo manda desde su primera fecha. Si en esa fecha
+// los precios no coinciden (división de acciones o ajuste por dividendos), reescala lo anterior.
+export function combinarHistorial(viejo, nuevo, avisar = () => {}) {
+  if (!viejo || !viejo.d || !viejo.d.length) return nuevo;
+  if (!nuevo.d.length) return sinRepetidos(viejo.d, viejo.c);
+  const v = sinRepetidos(viejo.d, viejo.c), f0 = nuevo.d[0];
+  let corte = v.d.findIndex((f) => f >= f0); if (corte < 0) corte = v.d.length;
+  let factor = 1;
+  if (corte < v.d.length && v.d[corte] === f0) {
+    const r = nuevo.c[0] / v.c[corte];
+    if (isFinite(r) && Math.abs(r - 1) > 0.002) { factor = r; avisar('historial anterior reescalado ×' + r.toFixed(4) + ' (ajuste de precios)'); }
+  }
+  return { d: v.d.slice(0, corte).concat(nuevo.d), c: v.c.slice(0, corte).map((x) => x * factor).concat(nuevo.c) };
+}
 const FALLOS_PARA_AVISAR = 3;
 
 export { AJUSTES_POR_DEFECTO, validarAjustes };
@@ -96,8 +123,9 @@ export function crearCartera({ db, http, env, ahora = () => new Date(), log = co
     const dia = R.hora(NY).date, cr = P.getProperty('creditos');
     P.setProperty('creditos', { dia, usados: (cr && cr.dia === dia ? cr.usados : 0) + n });
   }
-  // Llamada a Twelve Data con un reintento si se alcanzó el límite por minuto
-  async function td(path, params, silencioso) {
+  // Llamada a Twelve Data con un reintento si se alcanzó el límite por minuto.
+  // opcional: un error no cuenta como falla de la fuente (por ejemplo, pedir fechas que no existen).
+  async function td(path, params, silencioso, opcional) {
     usarCreditos(String(params.symbol || '').split(',').filter(Boolean).length || 1);
     const q = { ...params, apikey: env.TWELVE_KEY };
     const url = 'https://api.twelvedata.com/' + path + '?' + Object.keys(q).map((k) => k + '=' + encodeURIComponent(q[k])).join('&');
@@ -108,7 +136,8 @@ export function crearCartera({ db, http, env, ahora = () => new Date(), log = co
       if (!j || j.status === 'error') {
         const m = j ? j.message : txt.slice(0, 200);
         if (!silencioso) log('Twelve Data: ' + m);
-        salud('twelve', false, m); return null;
+        if (!opcional) salud('twelve', false, m);
+        return null;
       }
       salud('twelve', true); return j;
     }
@@ -126,14 +155,43 @@ export function crearCartera({ db, http, env, ahora = () => new Date(), log = co
   }
 
   /* ---------- tarea "precios" (cada 5 min) ---------- */
+  // Historial diario: baja lo reciente (5.000 días la primera vez, después ~2 años) y lo mezcla con lo guardado.
   async function descargarHistorial(syms) {
-    const N = R.hora(NY), j = await td('time_series', { symbol: syms.join(','), interval: '1day', outputsize: '5000', order: 'ASC' });
+    const N = R.hora(NY), previo = await db.leerHistorial(syms);
+    const tamano = syms.every((s) => previo[s]) ? '600' : '5000';
+    const j = await td('time_series', { symbol: syms.join(','), interval: '1day', outputsize: tamano, order: 'ASC' });
     if (!j) return;
     const o = porSimbolo(j, syms);
     for (const s of syms) {
       const x = o[s];
       if (!x || x.status === 'error' || !x.values) { P.setProperty('hist_fallo_' + s, N.date); log('Sin historial para ' + s + (x && x.message ? ': ' + x.message : '')); continue; }
-      await db.guardarHistorial(s, { dia: N.date, d: x.values.map((v) => v.datetime.slice(0, 10)), c: x.values.map((v) => parseFloat(v.close)) });
+      const nuevo = sinRepetidos(x.values.map((v) => v.datetime.slice(0, 10)), x.values.map((v) => parseFloat(v.close)));
+      const h = combinarHistorial(previo[s], nuevo, (m) => log(s + ': ' + m));
+      await db.guardarHistorial(s, { dia: N.date, d: h.d, c: h.c });
+    }
+  }
+  // Una vez: completa la historia hacia atrás (hasta HISTORIA_DESDE) de a 5.000 días por símbolo.
+  async function historiaAntigua(simbolos, maximo) {
+    const pendientes = simbolos.filter((s) => P.getProperty('hist_antigua_' + s) !== 'completa');
+    if (!pendientes.length) return;
+    const H = await db.leerHistorial(pendientes);
+    let hechos = 0;
+    for (const s of pendientes) {
+      if (hechos >= maximo) break;
+      if (!H[s] || !H[s].d.length) continue;
+      const h = { dia: H[s].dia, ...sinRepetidos(H[s].d, H[s].c) };
+      if (h.d[0] <= HISTORIA_DESDE) { P.setProperty('hist_antigua_' + s, 'completa'); continue; }
+      const fin = new Date(Date.parse(h.d[0] + 'T12:00:00Z') - 864e5).toISOString().slice(0, 10);
+      hechos++;
+      const x = await td('time_series', { symbol: s, interval: '1day', outputsize: '5000', end_date: fin, order: 'ASC' }, true, true);
+      if (!x || x.status === 'error' || !x.values || !x.values.length) { P.setProperty('hist_antigua_' + s, 'completa'); continue; }
+      const viejo = sinRepetidos(x.values.map((v) => v.datetime.slice(0, 10)), x.values.map((v) => parseFloat(v.close)));
+      const desde = viejo.d.findIndex((f) => f >= HISTORIA_DESDE), corte = viejo.d.findIndex((f) => f >= h.d[0]);
+      const ini = Math.max(0, desde), finI = corte < 0 ? viejo.d.length : corte;
+      const d = viejo.d.slice(ini, finI).concat(h.d), c = viejo.c.slice(ini, finI).concat(h.c);
+      if (finI - ini === 0 || viejo.d[0] <= HISTORIA_DESDE || x.values.length < 4990) P.setProperty('hist_antigua_' + s, 'completa');
+      await db.guardarHistorial(s, { dia: h.dia, d, c });
+      log(s + ': historia desde ' + d[0] + ' (' + d.length + ' días)');
     }
   }
   async function descargarVelasYCotizacion() {
@@ -182,6 +240,8 @@ export function crearCartera({ db, http, env, ahora = () => new Date(), log = co
     if (quiereVelas) plan.push([VELAS.length + COTIZAR.length, async () => { await descargarVelasYCotizacion(); if (trasCierre) P.setProperty('velas_cierre', N.date); }]);
     if (faltaB.length) plan.push([faltaB.length, () => descargarHistorial(faltaB)]);
     for (const [costo, f] of plan) if (costo <= libre) { libre -= costo; await f(); }
+    // Con Nueva York cerrada y créditos libres en este minuto: completar la historia antigua (una vez).
+    if (!eeuuAbierto() && libre > 0 && !faltaA.length) await historiaAntigua([...HIST_A, ...HIST_B], libre);
 
     // Calendario de eventos: una vez al día (si falla, se reintenta en la próxima vuelta).
     const ev = await db.leerEventos();
@@ -243,54 +303,60 @@ export function crearCartera({ db, http, env, ahora = () => new Date(), log = co
 
     const abierto = MIS.some(etfAbierto), eeuu = eeuuAbierto();
     const pendienteDecision = cl.dow === 1 && cl.min >= hm(AJ.hora_decision) && P.getProperty('decision_semana') !== semana();
-    const pendienteResumen = AJ.resumen_diario && !abierto && cl.min >= hm(ultimoCierreChile()) && P.getProperty('resumen_dia') !== hoy;
-    if (!abierto && !eeuu && !pendienteDecision && !pendienteResumen) return;
+    // Al cierre de tus mercados (15 min después, con la última vela ya descargada): resumen y
+    // "cambios de hoy" (recomendación, diagnóstico y medias), una vez al día.
+    const pendienteCierre = !abierto && cl.min >= hm(ultimoCierreChile()) + 15 && P.getProperty('resumen_dia') !== hoy;
+    if (!abierto && !eeuu && !pendienteDecision && !pendienteCierre) return;
 
     const r = await calcular();
     if (!r) return;
     const avisos = [];
 
-    // 1. Decisión de la semana (lunes) y cambios durante la semana
-    const decAntes = P.getProperty('decision');
+    // 1. Decisión de la semana. Se calcula solo con precios de cierre (ver calcular), así que durante
+    //    el día no cambia: el lunes se envía y, si cambia, se avisa al cierre en "Cambios de hoy".
+    const decAntes = P.getProperty('decision'), ahoraTxt = R.formatDate(R.ahora(), CHILE, 'dd/MM HH:mm');
+    const cambiaDecision = pendienteCierre && decAntes && decAntes !== r.dec[0] && !pendienteDecision;
     if (pendienteDecision) {
       await enviar('Decisión de la semana: ' + r.dec[0] + '\n' + r.dec[2] + (await lineaIntradia(r.dec[0])) + '\n\n' + horarios() + '\n\n' + resumen(r, EV));
       P.setProperty('decision_semana', semana());
       await registrarDecision(r);
-    } else if (decAntes && decAntes !== r.dec[0]) {
-      avisos.push('Cambió la recomendación de la semana: de "' + decAntes + '" a "' + r.dec[0] + '".\n' + r.dec[2] + (await lineaIntradia(r.dec[0])));
     }
-    if (decAntes !== r.dec[0] || pendienteDecision) P.setProperty('decision_hora', R.formatDate(R.ahora(), CHILE, 'dd/MM HH:mm'));
-    if (decAntes !== r.dec[0]) P.setProperty('decision_ts', String(R.ahora().getTime()));
-    P.setProperty('decision', r.dec[0]); P.setProperty('revisado', R.formatDate(R.ahora(), CHILE, 'dd/MM HH:mm'));
-
-    // 2. Cambio de diagnóstico del mercado
-    const pat = P.getProperty('patron');
-    if (pat && pat !== r.patron[0]) avisos.push('Cambió el diagnóstico: de "' + pat + '" a "' + r.patron[0] + '".\n' + r.patron[2]);
+    if (pendienteDecision || !decAntes || cambiaDecision) {
+      if (r.dec[0] !== decAntes) P.setProperty('decision_ts', String(R.ahora().getTime()));
+      P.setProperty('decision', r.dec[0]); P.setProperty('decision_hora', ahoraTxt);
+    }
+    P.setProperty('revisado', ahoraTxt);
     P.setProperty('patron', r.patron[0]);
 
-    // 3. Cruces de medias móviles (con los ETF de referencia en EE.UU.)
-    ['QQQ', 'SMH'].forEach((s) => {
-      const a = r.res[s]; if (!a) return;
-      [['50', a.above50], ['200', a.above200]].forEach((m) => {
-        const k = 'ma' + m[0] + '_' + s, antes = P.getProperty(k), ahoraTxt = m[1] ? '1' : '0';
-        if (antes !== null && antes !== ahoraTxt) avisos.push('La referencia de ' + nombreDe(s) + ' (' + s + ') ' + (m[1] ? 'superó' : 'perdió') + ' su media de ' + m[0] + ' días.');
-        P.setProperty(k, ahoraTxt);
-      });
-    });
-
-    // 4. Caída fuerte del día (usa tus ETF de XTB si hay precio en vivo)
+    // 2. Caída fuerte del día: solo con precios de hoy (antes de que abra Nueva York no hay datos de hoy de QQQM y SMH)
     if (P.getProperty('caida_dia') !== hoy) {
-      const smh = r.chgEtf.SMH;
-      if (r.chgCartera <= AJ.caida_cartera || (smh != null && smh <= AJ.caida_smh)) {
-        avisos.push('Caída fuerte hoy: cartera ' + sg(r.chgCartera) + (smh != null ? ', semiconductores ' + sg(smh) : '') + '. Según tu plan, una caída grande es momento de adelantar un tramo de reinversión.');
+      const smh = r.hoy.SMH ? r.chgEtf.SMH : null, cartera = r.todosHoy ? r.chgCartera : null;
+      if ((cartera != null && cartera <= AJ.caida_cartera) || (smh != null && smh <= AJ.caida_smh)) {
+        avisos.push('Caída fuerte hoy: ' + [cartera != null ? 'cartera ' + sg(cartera) : '', smh != null ? 'semiconductores ' + sg(smh) : ''].filter(Boolean).join(', ') + '. Según tu plan, una caída grande es momento de adelantar un tramo de reinversión.');
         P.setProperty('caida_dia', hoy);
       }
     }
 
     if (avisos.length) await enviar(avisos.join('\n\n') + '\n\n' + resumen(r, EV));
 
-    if (pendienteResumen) {
-      await enviar('Resumen del día (cerraron tus mercados):\n\n' + resumen(r, EV) + '\n\n' + lineaSalud());
+    // 3. Al cierre: cambios del día respecto del cierre anterior (diagnóstico y cruces de medias) y resumen.
+    if (pendienteCierre) {
+      const cambios = [];
+      if (cambiaDecision) cambios.push('Cambió la recomendación de la semana: de "' + decAntes + '" a "' + r.dec[0] + '".\n' + r.dec[2]);
+      const patAntes = P.getProperty('patron_cierre');
+      if (patAntes && patAntes !== r.patron[0]) cambios.push('Cambió el diagnóstico: de "' + patAntes + '" a "' + r.patron[0] + '".\n' + r.patron[2]);
+      P.setProperty('patron_cierre', r.patron[0]);
+      ['QQQ', 'SMH'].forEach((s) => {
+        const a = r.res[s]; if (!a) return;
+        [['50', a.above50], ['200', a.above200]].forEach((m) => {
+          const k = 'ma' + m[0] + '_' + s + '_cierre', antes = P.getProperty(k), ahoraMa = m[1] ? '1' : '0';
+          if (antes !== null && antes !== ahoraMa) cambios.push('La referencia de ' + nombreDe(s) + ' (' + s + ') ' + (m[1] ? 'cerró sobre' : 'cerró bajo') + ' su media de ' + m[0] + ' días.');
+          P.setProperty(k, ahoraMa);
+        });
+      });
+      const txtCambios = cambios.length ? 'Cambios de hoy:\n' + cambios.join('\n') + '\n\n' : '';
+      if (AJ.resumen_diario) await enviar('Resumen del día (cerraron tus mercados):\n\n' + txtCambios + resumen(r, EV) + '\n\n' + lineaSalud());
+      else if (cambios.length) await enviar(txtCambios.trim());
       P.setProperty('resumen_dia', hoy);
       await db.borrarEstadoViejo(['res_', 'rx_', 'hist_fallo_'], 30);
     }
@@ -309,8 +375,9 @@ export function crearCartera({ db, http, env, ahora = () => new Date(), log = co
   async function calcular() {
     const H = await db.leerHistorial(HIST_A);
     if (!Object.keys(H).length) return null;
-    const V = await vivo(), hoyCl = R.hora(CHILE).date, hoyNY = R.hora(NY).date;
-    const S = seriesConVivo(H, V, HIST_A);
+    const V = await vivo(), hoyCl = R.hora(CHILE).date, N = R.hora(NY), hoyNY = N.date;
+    const vivoS = seriesConVivo(H, V, HIST_A);                       // con el precio de ahora: cambio del día
+    const S = seriesConVivo(H, vivoAlCierre(V, hoyNY, N.min), HIST_A); // solo cierres: recomendación, riesgo y diagnóstico
 
     // Cambio del día de tus ETF de XTB: Londres desde tu hoja; QQQM desde Twelve Data (SMH es su propia referencia)
     const vivoXTB = {};
@@ -324,20 +391,23 @@ export function crearCartera({ db, http, env, ahora = () => new Date(), log = co
     MIS.forEach((e) => { res[e.ref] = MODEL.analyze(e.ref, S, 21, F); pesos[e.ref] = e.peso; });
     S.PORT = MODEL.portfolioSeries(S, pesos); if (!S.PORT) return null;
     const h = {};
-    [['1w', 5], ['1m', 21]].forEach((z) => { const a = MODEL.analyze('PORT', S, z[1], F); h[z[0]] = { p: a.p, base: a.base, moves: a.moves, cal: MODEL.calibration([a.cal]) }; });
+    [['1w', 5], ['1m', 21]].forEach((z) => { const a = MODEL.analyze('PORT', S, z[1], F); h[z[0]] = { p: a.p, base: a.base, moves: a.moves, cal: a.calib, usaSenal: a.usaSenal }; });
     const riesgo = MODEL.riskAnalyze('PORT', S, 21, -0.05, F);
     const evSoon = (await eventos()).some((e) => { const d = dias(hoyCl, e[0]); return d >= 0 && d <= 2; });
 
-    // Cambio del día: el de tu ETF en XTB si hay precio en vivo; si no, el de su referencia
-    const chgEtf = {}; let tot = 0, wsum = 0;
+    // Cambio del día: el de tu ETF en XTB si hay precio en vivo; si no, el de su referencia (con su fecha)
+    const chgEtf = {}, fechaEtf = {}, hoyEtf = {}; let tot = 0, wsum = 0;
     MIS.forEach((e) => {
-      const c = vivoXTB[e.simbolo] != null ? vivoXTB[e.simbolo] : (res[e.ref] ? res[e.ref].chg1 : null);
-      chgEtf[e.ref] = c; if (c != null) { tot += c * e.peso; wsum += e.peso; }
+      let c = null, f = null;
+      if (vivoXTB[e.simbolo] != null) { c = vivoXTB[e.simbolo]; f = e.bolsa === 'EEUU' ? hoyNY : hoyCl; }
+      else if (vivoS[e.ref] && vivoS[e.ref].c.length > 1) { const x = vivoS[e.ref], n = x.c.length; c = (x.c[n - 1] / x.c[n - 2] - 1) * 100; f = x.d[n - 1]; }
+      chgEtf[e.ref] = c; fechaEtf[e.ref] = f; hoyEtf[e.ref] = f === (e.bolsa === 'EEUU' ? hoyNY : hoyCl);
+      if (c != null) { tot += c * e.peso; wsum += e.peso; }
     });
     const nombres = { QQQ: 'Nasdaq', EEM: 'Emergentes', SMH: 'Semis' };
     const D = MODEL.diagnose(MIS.map((e) => ({ name: nombres[e.ref] || e.nombre, w: e.peso, r: res[e.ref] })));
     const patron = [D.label, D.tone, D.summary + '\n- ' + D.reasons.join('\n- ')];
-    return { h, res, patron, dec: MODEL.decision(h['1w'], h['1m'], evSoon, riesgo), riesgo, chgEtf, chgCartera: wsum ? tot / wsum : 0, enVivo: Object.keys(vivoXTB).length > 0, S };
+    return { h, res, patron, dec: MODEL.decision(h['1w'], h['1m'], evSoon, riesgo), riesgo, chgEtf, fechaEtf, hoy: hoyEtf, todosHoy: MIS.every((e) => hoyEtf[e.ref]), chgCartera: wsum ? tot / wsum : 0, enVivo: Object.keys(vivoXTB).length > 0, S };
   }
 
   /* ---------- momento de compra dentro del día (velas de 5 min) ---------- */
@@ -436,18 +506,22 @@ export function crearCartera({ db, http, env, ahora = () => new Date(), log = co
     if (/Inflación IPC/.test(e[1])) {
       const b = await bls(['CUSR0000SA0', 'CUSR0000SA0L1E', 'CUUR0000SA0', 'CUUR0000SA0L1E'], t); if (!b) return null;
       const mm = cambio(b.CUSR0000SA0, 1), cmm = cambio(b.CUSR0000SA0L1E, 1), yy = cambio(b.CUUR0000SA0, 12), cyy = cambio(b.CUUR0000SA0L1E, 12);
-      const f = pronNum(e, /^CPI y\/y/i), fm = pronNum(e, /^CPI m\/m/i), dif = f != null ? yy - f : fm != null ? mm - fm : null;
+      const f = pronNum(e, /^CPI y\/y/i), fm = pronNum(e, /^CPI m\/m/i), dif = f != null && yy != null ? yy - f : fm != null && mm != null ? mm - fm : null;
       let cola;
       if (dif == null) cola = impacto('neutral');
       else {
         const dir = dif >= .1 ? 'dura' : dif <= -.1 ? 'suave' : 'neutral';
         cola = '\n' + (dir === 'dura' ? 'Inflación MAYOR a lo esperado: aumenta la probabilidad de que la Fed suba tasas.' : dir === 'suave' ? 'Inflación MENOR a lo esperado: baja la presión para subir tasas.' : 'Inflación en línea con lo esperado.') + impacto(dir);
       }
-      return 'Inflación IPC de ' + b._mes + ': ' + pctTxt(yy, 1) + ' anual (' + (mm >= 0 ? '+' : '') + pctTxt(mm, 1) + ' en el mes). Subyacente: ' + pctTxt(cyy, 1) + ' anual (' + (cmm >= 0 ? '+' : '') + pctTxt(cmm, 1) + ' en el mes).' + pronosticos(e) + cola;
+      const parte = (anual, mes) => (anual != null ? pctTxt(anual, 1) + ' anual' : 'anual sin dato') + (mes != null ? ' (' + (mes >= 0 ? '+' : '') + pctTxt(mes, 1) + ' en el mes)' : '');
+      const falta = yy == null || cyy == null ? '\nEl BLS no tiene el dato de hace un año (no publicó ese mes), así que falta la variación anual.' : '';
+      return 'Inflación IPC de ' + b._mes + ': ' + parte(yy, mm) + '. Subyacente: ' + parte(cyy, cmm) + '.' + falta + pronosticos(e) + cola;
     }
     if (/Informe de empleo/.test(e[1])) {
       const b2 = await bls(['CES0000000001', 'LNS14000000'], t); if (!b2) return null;
-      const pay = b2.CES0000000001, emp = Math.round(+pay[0].value - +pay[1].value), des = +b2.LNS14000000[0].value;
+      const pay = b2.CES0000000001, d1 = nivel(pay, 0), d0 = nivel(pay, 1), des = nivel(b2.LNS14000000, 0);
+      if (d1 == null || d0 == null || des == null) return null;
+      const emp = Math.round(d1 - d0);
       const f = pronNum(e, /Non-Farm/i), fu = pronNum(e, /Unemployment Rate/i), dif = f != null ? emp - f : null;
       let cola;
       if (dif == null && fu == null) cola = impacto('neutral');
@@ -516,12 +590,13 @@ export function crearCartera({ db, http, env, ahora = () => new Date(), log = co
     const lineas = [];
     [['1w', '1 semana'], ['1m', '1 mes']].forEach((z) => {
       const x = r.h[z[0]], m = x.moves;
-      lineas.push(z[1] + ': sube ' + pc(x.p) + ' (promedio ' + pc(x.base) + ') · si sube ' + sg(m.up * 100) + ', si baja ' + sg(m.dn * 100));
+      lineas.push(z[1] + ': sube ' + pc(x.p) + (x.usaSenal ? ' (promedio ' + pc(x.base) + ')' : ' (promedio histórico)') + ' · si sube ' + sg(m.up * 100) + ', si baja ' + sg(m.dn * 100));
     });
-    if (r.riesgo) lineas.push('Riesgo de caída de 5% o más en 1 mes: ' + pc(r.riesgo.p) + ' (normal ' + pc(r.riesgo.base) + ')');
+    if (r.riesgo) lineas.push('Riesgo de caída de 5% o más en 1 mes: ' + pc(r.riesgo.p) + ' (normal ' + pc(r.riesgo.base) + ')' + (r.riesgo.margen ? '\n' + MODEL.margenRiesgo(r.riesgo) : ''));
     lineas.push('Recomendación: ' + r.dec[0]);
     lineas.push('Mercado: ' + r.patron[0]);
-    lineas.push('Hoy: ' + MIS.map((e) => { const c = r.chgEtf[e.ref]; return e.xtb + ' ' + (c != null ? sg(c) : '–'); }).join(' · ') + ' · cartera ' + sg(r.chgCartera));
+    if (r.todosHoy) lineas.push('Hoy: ' + MIS.map((e) => { const c = r.chgEtf[e.ref]; return e.xtb + ' ' + (c != null ? sg(c) : '–'); }).join(' · ') + ' · cartera ' + sg(r.chgCartera));
+    else lineas.push('Último cambio de cada bolsa: ' + MIS.map((e) => { const c = r.chgEtf[e.ref], f = r.fechaEtf[e.ref]; return e.xtb + ' ' + (c != null ? sg(c) : '–') + (r.hoy[e.ref] ? ' (hoy)' : f ? ' (' + diaCorto(f) + ')' : ''); }).join(' · '));
     if (prox) { const d = dias(hoy, prox[0]); lineas.push('Próximo evento: ' + prox[1] + ' (' + (d === 0 ? 'hoy' : d === 1 ? 'mañana' : 'en ' + d + ' días') + ')'); }
     return lineas.join('\n');
   }
@@ -626,4 +701,16 @@ function significado(n) {
   return M[n] ? '\nQué significa: ' + M[n] : '';
 }
 function pronNum(e, re) { const x = (e[3] || []).filter((d) => re.test(d.t) && d.f)[0]; if (!x) return null; const v = parseFloat(x.f.replace(',', '.')); return isFinite(v) ? v : null; }
-function cambio(data, k) { return (+data[0].value / +data[k].value - 1) * 100; }
+// Valor del mes que está "meses" antes del último publicado, buscado por año y mes (no por posición:
+// si el BLS no publicó un mes, ese dato falta en vez de correr los demás). null si no existe.
+function nivel(data, meses) {
+  if (!data || !data.length) return null;
+  let y = +data[0].year, m = +data[0].period.slice(1) - meses;
+  while (m <= 0) { m += 12; y--; }
+  const x = data.find((d) => +d.year === y && d.period === 'M' + String(m).padStart(2, '0'));
+  const v = x ? parseFloat(x.value) : NaN;
+  return isFinite(v) ? v : null;
+}
+function cambio(data, meses) { const a = nivel(data, 0), b = nivel(data, meses); return a != null && b != null ? (a / b - 1) * 100 : null; }
+const DIAS = ['dom', 'lun', 'mar', 'mié', 'jue', 'vie', 'sáb'];
+function diaCorto(f) { const d = new Date(f + 'T12:00:00Z'); return DIAS[d.getUTCDay()] + ' ' + d.getUTCDate() + '/' + (d.getUTCMonth() + 1); }

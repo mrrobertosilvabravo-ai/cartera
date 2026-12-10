@@ -14,3 +14,6 @@ original/
 
 # Carpeta temporal para archivos por borrar
 _to_delete/
+
+# Datos exportados para el laboratorio (se generan con la consulta del README)
+laboratorio/datos.csv

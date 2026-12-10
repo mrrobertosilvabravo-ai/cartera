@@ -7,7 +7,7 @@
  * "Supabase" o en las secciones nuevas al final del archivo.
  * ===================================================================== */
 import { MODEL } from "./compartido/modelo.js";
-import { seriesConVivo } from "./compartido/series.js";
+import { seriesConVivo, vivoAlCierre } from "./compartido/series.js";
 import { validarAjustes } from "./compartido/ajustes.js";
 import { SUPABASE_URL, SUPABASE_CLAVE } from "./config.js";
 
@@ -68,7 +68,10 @@ async function cargarDatos(){
 }
 function alerta(){if(!EST.decision)return null;return {dec:EST.decision,hora:EST.revisado||EST.decision_hora||"",desde:EST.decision_hora||"",ts:+(EST.decision_ts||0)||null};}
 
-function seriesAll(){return seriesConVivo(hist,demo?{}:live,ALL);}   // misma regla que las alertas (compartido/series.js)
+// Solo cierres: el precio de hoy cuenta recién a las 16:15 de Nueva York. Misma regla que las alertas
+// (compartido/series.js), así la recomendación cambia a lo más una vez al día. Los precios en vivo se
+// muestran aparte (tabla de fondos y "¿Cuándo comprar hoy?").
+function seriesAll(){var n=ny();return seriesConVivo(hist,demo?{}:vivoAlCierre(live,n.date,n.min),ALL);}
 
 /* ---------- render ---------- */
 var SHORT={QQQ:"Nasdaq",EEM:"Emergentes",SMH:"Semis"};
@@ -132,16 +135,24 @@ function chip(l,v,t){return '<span class="chip '+t+'"><span class="dot"></span>'
 function renderWhen(C,dec,evSoon,up){
   var I=null;try{I=MODEL.intraday(INTRA,intraSyms());}catch(e){I=null;}
   var al=$("w-alert"),alTxt="";
-  if(ALERTA&&ALERTA.dec){alTxt="Tu alerta ("+ALERTA.hora+"): \""+ALERTA.dec+"\""+(dec[0]==="–"?"":ALERTA.dec===dec[0]?" · coincide con el panel.":" · el panel calcula \""+dec[0]+"\" con los precios de ahora.");
+  if(ALERTA&&ALERTA.dec){alTxt="Tu alerta ("+ALERTA.hora+"): \""+ALERTA.dec+"\""+(dec[0]==="–"?"":ALERTA.dec===dec[0]?" · coincide con el panel.":" · el panel calcula \""+dec[0]+"\" con el cierre más reciente; tus alertas la actualizan en el resumen del cierre.");
     if(I&&ALERTA.ts){var k=-1;for(var q=0;q<I.t.length;q++)if(nyEpoch(I.t[q])>=ALERTA.ts){k=q;break;}
       if(k>0){var ch=(I.c[I.c.length-1]/I.c[k-1]-1)*100;alTxt+=" Desde que cambió a esa recomendación ("+hhmm(ALERTA.ts)+"), tu cartera va "+pct(ch)+".";}}}
   al.hidden=!alTxt;al.textContent=alTxt;
+  // Solo en semanas de adelantar importa el momento del día (para el tramo extra).
+  if(dec[0]!=="–"&&dec[0]!=="Buena semana para adelantar"){
+    var us0=MIS_ETF.filter(function(e){return e.bolsa==="EEUU";})[0]||{zona:"America/New_York",abre:"09:30"};
+    $("w-head").textContent="¿Cuándo comprar hoy?";$("w-when").className="when-v t-na";$("w-when").textContent="Cuando quieras";
+    $("w-why").textContent="Esta semana no hay tramo extra que esperar: haz tu aporte a cualquier hora. En Nueva York, si puedes, evita los primeros 30 minutos tras la apertura ("+toChile(us0,us0.abre)+" a "+toChile(us0,"10:00")+" en Chile): suelen ser los más volátiles.";
+    $("w-chips").innerHTML=I?[I.dayChg!=null?chip("Hoy",pct(I.dayChg),I.dayChg>=0?"t-good":"t-bad"):"",I.h1Chg!=null?chip("Última hora",pct(I.h1Chg),I.h1Chg>=0?"t-good":"t-bad"):""].join(""):"";
+    return;
+  }
   if(I){
     $("w-head").textContent="¿Cuándo comprar hoy? · velas de 5 min";
     var open=ny().open,M=MODEL.intradayMsg(I),txt=M[0],tone=M[1],why=M[2],X=I.ind;
     if(open&&I.est&&I.est.min<=I.toClose&&/~/.test(txt))txt+=" (cerca de las "+hhmm(Date.now()+I.est.min*6e4)+")";
     if(!open){var us=MIS_ETF.filter(function(e){return e.bolsa==="EEUU";})[0]||{zona:"America/New_York",abre:"09:30"};txt="Mercado de EE.UU. cerrado · abre a las "+toChile(us,us.abre);tone="t-na";why="Al último cierre: "+M[0].toLowerCase()+". Al abrir, espera unos 30 minutos: es el tramo más volátil del día.";}
-    else if(dec[0].indexOf("Riesgo alto")===0){txt="Esperar: riesgo de caída alto";tone="t-bad";}
+    else if(I.ahora!==I.st)why+=" (Las últimas velas apuntan a otro estado; cambia si se mantiene 15 minutos.)";
     if(evSoon&&up&&up[0]&&tone!=="t-bad")why+=" Evento importante el "+up[0][0].slice(8,10)+"/"+up[0][0].slice(5,7)+".";
     $("w-when").className="when-v "+tone;$("w-when").textContent=txt;$("w-why").textContent=why;
     var pbT=X.pb>1?"sobre banda alta":X.pb<0?"bajo banda baja":X.pb>.5?"mitad alta":"mitad baja",D=C.ST;
@@ -160,7 +171,7 @@ function renderWhen(C,dec,evSoon,up){
     retroceso:["Ahora: buen punto de entrada","t-good","Tendencia corta al alza y el precio cerca de su media de 20 días: es un retroceso dentro del alza."],
     alza:["Ahora o en tu día habitual","t-na","Tendencia corta al alza, sin exceso. No hay ventaja clara en esperar."]}[T.st];
   var txt=M[0],tone=M[1],why=M[2];
-  if(dec[0].indexOf("Riesgo alto")===0){txt="Esperar: riesgo de caída alto";tone="t-bad";}
+  if(dec[0].indexOf("Riesgo alto")===0)why+=" Riesgo de caída alto: espera movimientos bruscos, pero mantén tu aporte habitual.";
   if(evSoon&&up&&up[0]&&tone!=="t-bad")why+=" Evento importante el "+up[0][0].slice(8,10)+"/"+up[0][0].slice(5,7)+": mejor después.";
   $("w-when").className="when-v "+tone;$("w-when").textContent=txt;$("w-why").textContent=why;
   var pbT=I.pb>1?"sobre banda alta":I.pb<0?"bajo banda baja":I.pb>.5?"mitad alta":"mitad baja";
@@ -175,17 +186,20 @@ function compute(){
   var res=ASSETS.map(function(a){return {a:a,r:MODEL.analyze(a.sym,S,21,F),w:MODEL.analyze(a.sym,S,5,F)};});
   var H={};
   if(S.PORT)HZ.forEach(function(h){
-    if(h.d){var r=MODEL.analyze("PORT",S,h.d,F);if(r)H[h.k]={p:r.p,base:r.base,moves:r.moves,cal:MODEL.calibration([r.cal]),r:r,method:"Historial"};}
+    if(h.d){var r=MODEL.analyze("PORT",S,h.d,F);if(r)H[h.k]={p:r.p,base:r.base,usaSenal:r.usaSenal,moves:r.moves,cal:r.calib,r:r,method:"Historial"};}
     else{var l=MODEL.longTerm(S.PORT,h.y,(+cfg.mu||7.8)/100);H[h.k]={p:l.p,base:null,moves:l.moves,cal:null,method:"Modelo",vol:l.vol};}
   });
   var R5=S.PORT?MODEL.riskAnalyze("PORT",S,5,-.03,F):null,R21=S.PORT?MODEL.riskAnalyze("PORT",S,21,-.05,F):null;
-  var BT=(S.PORT&&H["1w"]&&H["1m"]&&R21)?MODEL.backtest(S.PORT,H["1w"].r.cal,H["1m"].r.cal,R21.cal):null;
+  var BT=(S.PORT&&H["1w"]&&H["1m"]&&R21)?MODEL.backtest(S.PORT,H["1w"].r.cal,H["1m"].r.cal,R21.cal,H["1w"].usaSenal||H["1m"].usaSenal):null;
+  if(BT)BT.usaDir=H["1w"].usaSenal||H["1m"].usaSenal;
   var D=MODEL.diagnose(res.map(function(x){return {name:SHORT[x.a.sym]||x.a.name,w:+cfg.w[x.a.sym]||0,r:x.r};}));
   var ST=S.PORT?MODEL.shortTerm("PORT",S):null;
   cache={key:key,res:res,F:F,S:S,H:H,D:D,R5:R5,R21:R21,BT:BT,ST:ST};
   return cache;
 }
-function skillTxt(c){if(!c)return ["No medible","t-na"];var s=c.skill*100;return s>=2?["Ventaja apreciable","t-good"]:s>0?["Ventaja pequeña","t-warn"]:["No supera al promedio","t-bad"];}
+// Precisión frente al promedio y confianza de que la ventaja sea real (bootstrap por bloques)
+function skillTxt(c){if(!c)return ["No medible","t-na"];var s=c.skill*100;return c.conf>=MODEL.CONF_MIN?["Supera al promedio","t-good"]:s>0?["Ventaja no confirmada","t-warn"]:["No supera al promedio","t-bad"];}
+function precTxt(c,ref){return (c.skill>=0?"+":"")+fmt(c.skill*100,1)+"% frente a usar siempre "+ref+"; confianza de que la ventaja sea real: "+fmt(c.conf*100,0)+"%";}
 function mv(x,big){if(x==null||!isFinite(x))return "–";return pct(x*100,big?0:1);}
 function hzChart(H){
   var W=760,rowH=36,y0=12,x0=90,x1=W-64,n=HZ.length,Hh=y0+n*rowH+28;var x=function(p){return x0+p*(x1-x0);};
@@ -199,22 +213,25 @@ function hzChart(H){
   return s+'</svg><div class="legend" style="margin-top:6px"><span style="--c:var(--good)">Historial de días parecidos</span><span style="--c:color-mix(in srgb,var(--good) 35%,transparent)">Modelo de largo plazo</span><span style="--c:var(--ink)">Promedio histórico del plazo</span></div>';
 }
 function sgn1(v){v=Math.round(v*10)/10;if(v===0)v=0;return (v>0?"+":"")+fmt(v,1)+"%";}
-function riskCard(r,title){
+// conMargen: la tarjeta que usa la recomendación (1 mes): "riesgo alto" entra a +10 pts y sale bajo +7.
+function riskCard(r,title,conMargen){
   if(!r)return '<div class="card"><div class="eyebrow">'+title+'</div><p class="muted">Se necesita más historial.</p></div>';
-  var dl=(r.p-r.base)*100,sk=skillTxt(r.calib),tone=dl>=10?"t-bad":dl>=4?"t-warn":dl<=-3?"t-good":"t-na";
-  var vol=["Volatilidad baja","Volatilidad normal","Volatilidad alta"][r.state.vol],vt=["t-good","t-na","t-bad"][r.state.vol];
-  return '<div class="card"><div class="eyebrow">'+title+'</div><div class="row" style="align-items:baseline;gap:12px"><span class="v">'+fmt(r.p*100,0)+'%</span><span class="chip '+tone+'">'+(dl>=10?"Riesgo alto":dl>=4?"Riesgo algo elevado":dl<=-3?"Riesgo bajo":"Riesgo normal")+'</span></div>'+
+  var dl=(r.p-r.base)*100,alto=conMargen?r.alto:dl>=10,sk=skillTxt(r.calib),tone=alto?"t-bad":dl>=4?"t-warn":dl<=-3?"t-good":"t-na",mg=conMargen&&r.margen;
+  var vol=["Volatilidad baja","Volatilidad normal","Volatilidad alta"][r.state.vol],vt=["t-good","t-na","t-bad"][r.state.vol],usa=!!(r.calib&&r.calib.conf>=MODEL.CONF_MIN);
+  return '<div class="card"><div class="eyebrow">'+title+'</div><div class="row" style="align-items:baseline;gap:12px"><span class="v">'+fmt(r.p*100,0)+'%</span><span class="chip '+tone+'">'+(alto?"Riesgo alto":dl>=4?"Riesgo algo elevado":dl<=-3?"Riesgo bajo":"Riesgo normal")+'</span>'+(mg?'<span class="chip t-warn" title="Entre +7 y +10 pts sobre lo normal se mantiene el estado anterior, para no ir y volver."><span class="dot"></span>En el margen</span>':'')+'</div>'+
     '<div class="meter"><i style="width:'+Math.min(100,r.p*100*2)+'%;background:var(--bad)"></i><b style="left:calc('+Math.min(100,r.base*100*2)+'% - 1px)"></b></div>'+
-    '<small class="muted">Lo normal en tu historial: '+fmt(r.base*100,0)+'% ('+(dl>=0?"+":"−")+fmt(Math.abs(dl),0)+' pts). Escala hasta 50%.</small>'+
-    '<div class="row"><span class="chip '+vt+'"><span class="dot"></span>'+vol+'</span><span class="chip '+(r.state.trend?"t-good":"t-bad")+'"><span class="dot"></span>'+(r.state.trend?"Sobre media 200":"Bajo media 200")+'</span><span class="chip '+(r.state.credit===null?"t-na":r.state.credit?"t-good":"t-bad")+'"><span class="dot"></span>'+(r.state.credit===null?"Crédito sin dato":r.state.credit?"Crédito sano":"Crédito en estrés")+'</span></div>'+
-    '<small class="muted">'+r.n+' días parecidos en el historial; en '+r.ev+' hubo una caída así · precisión: <span class="chip '+sk[1]+'">'+sk[0]+'</span></small></div>';
+    '<small class="muted">Lo normal en tu historial: '+fmt(r.base*100,0)+'% ('+(dl>=0?"+":"−")+fmt(Math.abs(dl),mg?1:0)+' pts). Escala hasta 50%.</small>'+
+    (mg?'<small style="display:block;margin-top:4px">'+esc(MODEL.margenRiesgo(r))+'</small>':'')+
+    (conMargen&&r.alto&&r.desde?'<small class="muted" style="display:block">En riesgo alto desde el '+fechaCorta(r.desde)+'.</small>':'')+
+    '<div class="row"><span class="chip '+vt+'"><span class="dot"></span>'+vol+'</span><span class="muted" style="font-size:12.5px">'+fmt(r.state.volAnual*100,0)+'% anualizada en 20 sesiones, más que el '+fmt(r.state.volPct*100,0)+'% de los días de tu historial</span></div>'+
+    '<small class="muted">En tu historial ('+r.n.toLocaleString("es-CL")+' días) hubo una caída así en '+r.ev.toLocaleString("es-CL")+' · precisión: <span class="chip '+sk[1]+'">'+sk[0]+'</span>'+(usa?"":" · la recomendación no lo usa hasta que supere al promedio con 90% de confianza")+'</small></div>';
 }
 function renderRisk(C){
-  $("risk").innerHTML=riskCard(C.R5,"Caída de 3% o más en 1 semana")+riskCard(C.R21,"Caída de 5% o más en 1 mes");
+  $("risk").innerHTML=riskCard(C.R5,"Caída de 3% o más en 1 semana")+riskCard(C.R21,"Caída de 5% o más en 1 mes",true);
   var r=C.R21;if(r){var dl=(r.p-r.base)*100;$("h-rk").textContent=fmt(r.p*100,0)+"%";$("m-rk").style.width=Math.min(100,r.p*200)+"%";$("b-rk").style.left="calc("+Math.min(100,r.base*200)+"% - 1px)";
-    $("h-rk-b").textContent="Normal "+fmt(r.base*100,0)+"%";
+    $("h-rk-b").textContent="Normal "+fmt(r.base*100,0)+"%"+(r.margen?" · en el margen":"");$("h-rk-b").title=r.margen?MODEL.margenRiesgo(r):"";
     var cb=r.calib;if(cb){$("cal-r").innerHTML=cb.bins.map(function(b){var said=b.sp/b.n,real=b.su/b.n;return '<tr><td>'+(b.hi===1?fmt(b.lo*100,0)+"% o más":fmt(b.lo*100,0)+"% a "+fmt(b.hi*100,0)+"%")+'</td><td class="r">'+b.n.toLocaleString("es-CL")+'</td><td class="r">'+fmt(said*100,0)+'%</td><td class="r">'+fmt(real*100,0)+'%</td><td><div class="calbar" style="width:'+Math.min(100,real*200)+'%;background:var(--bad)"></div></td></tr>';}).join("");
-      $("cal-r-note").textContent="Misma prueba fuera de muestra, para el riesgo de caída: "+skillTxt(cb)[0].toLowerCase()+" ("+(cb.skill>=0?"+":"")+fmt(cb.skill*100,1)+"% frente a usar siempre lo normal). Barras a escala hasta 50%.";}}
+      $("cal-r-note").textContent="Misma prueba fuera de muestra, para el riesgo de caída: "+skillTxt(cb)[0].toLowerCase()+" ("+precTxt(cb,"lo normal")+"). Barras a escala hasta 50%.";}}
 }
 function btChart(bt){
   var pts=bt.curve;if(pts.length<3)return "";var W=760,H=220,x0=48,x1=W-130,y0=16,yb=H-28;
@@ -238,9 +255,9 @@ function renderBT(bt){
   function card(t,o,desc,ref){var tone=ref?"t-na":o.vsDca>=.5?"t-good":o.vsDca<=-.5?"t-bad":"t-na";
     return '<div class="card"><div class="eyebrow">'+t+'</div><div class="big '+(ref||Math.abs(o.vsDca)<.5?"":o.vsDca>0?"up":"dn")+'">'+(ref?"Referencia":sgn1(o.vsDca))+'</div>'+
       (ref?'<span class="chip t-na">Base de comparación</span>':'<span class="chip '+tone+'">'+(o.vsDca>=.5?"Mejor que el aporte fijo":o.vsDca<=-.5?"Peor que el aporte fijo":"Igual al aporte fijo")+'</span>')+
-      '<p class="muted" style="font-size:13.5px">'+desc+'</p>'+(ref?"":'<small class="muted">Precio promedio de compra '+(o.costoVs<=0?fmt(-o.costoVs,1)+"% más barato":fmt(o.costoVs,1)+"% más caro")+' que el aporte fijo.</small>')+'</div>';}
+      '<p class="muted" style="font-size:13.5px">'+desc+'</p>'+(ref?"":'<small class="muted">'+(Math.abs(o.costoVs)<.05?"Mismo precio promedio de compra que el aporte fijo.":"Precio promedio de compra "+(o.costoVs<0?fmt(-o.costoVs,1)+"% más barato":fmt(o.costoVs,1)+"% más caro")+" que el aporte fijo.")+'</small>')+'</div>';}
   $("bt-cards").innerHTML=card("Aporte fijo",R.dca,"Invierte lo mismo todas las semanas, sin mirar nada.",true)+
-    card("Regla del panel",R.regla,"Normal: invierte el aporte. Aporte mínimo o riesgo alto: invierte la mitad y guarda el resto. Adelantar: invierte todo lo guardado. Ocurrió "+R.regla.ad+" veces adelantar y "+R.regla.mi+" veces aporte mínimo.")+
+    card("Regla del panel",R.regla,bt.usaDir?"Normal o riesgo alto: invierte el aporte. Aporte mínimo: invierte la mitad y guarda el resto. Adelantar: invierte todo lo guardado. Ocurrió "+R.regla.ad+" veces adelantar y "+R.regla.mi+" veces aporte mínimo.":"Hoy ninguna señal de dirección supera al promedio con confianza, así que la regla es invertir el aporte cada semana: queda igual al aporte fijo.")+
     card("Comprar en caídas",R.caidas,"Invierte la mitad cada semana y guarda el resto; cuando la cartera cae 5% o más desde su máximo de 3 meses, invierte todo lo guardado. Ocurrió "+R.caidas.ad+" veces.");
   $("bt-chart").innerHTML='<div class="eyebrow" style="margin-bottom:6px">Ventaja acumulada frente al aporte fijo</div>'+btChart(bt);
   var VS=R.venta,rowS=function(t,o,dca){return '<tr><td>'+t+'</td><td class="r '+(dca?"":Math.abs(o.vsDca)<.5?"":o.vsDca>0?"up":"dn")+'">'+(dca?"Referencia":sgn1(o.vsDca))+'</td><td class="r">−'+fmt(o.peorCaida,1)+'%</td><td class="r">'+(dca?"–":o.ventas)+'</td><td class="r">'+(dca?"–":o.semEf+" de "+bt.semanas)+'</td></tr>';};
@@ -313,26 +330,28 @@ function render(){
   if(!H["1m"]){renderWhen(C,["–","t-na",""],evSoon,up);return;}
   // decisión semanal
   var dec=MODEL.decision(H["1w"],H["1m"],evSoon,C.R21);
+  var dC=C.S.PORT.d[C.S.PORT.d.length-1];var dD=new Date(dC+"T12:00:00Z");$("h-cierre").textContent="Con el cierre del "+dD.toLocaleDateString("es-CL",{timeZone:"UTC",weekday:"long"})+" "+dD.getUTCDate()+"/"+(dD.getUTCMonth()+1)+". Cambia a lo más una vez al día, al cierre de Nueva York.";
   $("decide").className="decide "+dec[1];$("h-dec").textContent=dec[0];$("h-sub").textContent=(dec[2].match(/^.*?[.:](\s|$)/)||[dec[2]])[0].trim();$("h-sub").title=dec[2];
   [["1w","h-1w","m-1w","b-1w"],["1m","h-1m","m-1m","b-1m"]].forEach(function(z){var r=H[z[0]];$(z[1]).textContent=fmt(r.p*100,0)+"%";$(z[2]).style.width=(r.p*100)+"%";$(z[3]).style.left="calc("+(r.base*100)+"% - 1px)";
-    var dlt=(r.p-r.base)*100;$(z[1]+"-b").textContent="Normal "+fmt(r.base*100,0)+"%";});
+    $(z[1]+"-b").textContent=r.usaSenal?"Normal "+fmt(r.base*100,0)+"% · señal técnica":"Promedio histórico";$(z[1]+"-b").title=r.usaSenal?"":"La señal técnica ("+fmt(r.r.pEstado*100,0)+"%) no supera al promedio con 90% de confianza, así que se muestra el promedio histórico.";});
   renderWhen(C,dec,evSoon,up);renderRisk(C);renderBT(C.BT);
   // plazos
   $("hz-chart").innerHTML=hzChart(H);
   $("hz-rows").innerHTML=HZ.map(function(h){var r=H[h.k];if(!r)return '<tr><td>'+h.t+'</td><td colspan="7" class="muted">Sin datos suficientes</td></tr>';var big=!!h.y||h.d>=252,sk=skillTxt(r.cal),m=r.moves;
-    return '<tr><td><strong>'+h.t+'</strong></td><td class="r up"><b>'+fmt(r.p*100,0)+'%</b></td><td class="r dn">'+fmt((1-r.p)*100,0)+'%</td><td class="r">'+mv(m.up,big)+'</td><td class="r">'+mv(m.dn,big)+'</td><td class="r">'+mv(m.p10,big)+' a '+mv(m.p90,big)+'</td><td>'+(r.method==="Historial"?(m.fromState?m.n+" días parecidos":"todo el historial ("+m.n+")"):"Retorno "+fmt(+cfg.mu||7.8,1)+"%, volatilidad "+fmt(r.vol*100,0)+"%")+'</td><td><span class="chip '+sk[1]+'">'+sk[0]+'</span></td></tr>';}).join("");
+    return '<tr><td><strong>'+h.t+'</strong></td><td class="r up"><b>'+fmt(r.p*100,0)+'%</b>'+(r.method==="Historial"&&!r.usaSenal?'<br><small class="muted">promedio</small>':'')+'</td><td class="r dn">'+fmt((1-r.p)*100,0)+'%</td><td class="r">'+mv(m.up,big)+'</td><td class="r">'+mv(m.dn,big)+'</td><td class="r">'+mv(m.p10,big)+' a '+mv(m.p90,big)+'</td><td>'+(r.method==="Historial"?(m.fromState?m.n+" días parecidos":"todo el historial ("+m.n+")"):"Retorno "+fmt(+cfg.mu||7.8,1)+"%, volatilidad "+fmt(r.vol*100,0)+"%")+'</td><td><span class="chip '+sk[1]+'">'+sk[0]+'</span></td></tr>';}).join("");
   // calibración
   var cal=H["1m"].cal;
   if(cal){$("cal").innerHTML=cal.bins.map(function(b){var said=b.sp/b.n,real=b.su/b.n;return '<tr><td>'+(b.lo===0?"Menos de 50%":b.hi===1?"70% o más":fmt(b.lo*100,0)+"% a "+fmt(b.hi*100,0)+"%")+'</td><td class="r">'+b.n.toLocaleString("es-CL")+'</td><td class="r">'+fmt(said*100,0)+'%</td><td class="r">'+fmt(real*100,0)+'%</td><td><div class="calbar" style="width:'+(real*100)+'%"></div></td></tr>';}).join("");
-    var sk=cal.skill*100;$("cal-sum").textContent=skillTxt(cal)[0];
-    $("cal-note").textContent="Prueba fuera de muestra sobre "+cal.n.toLocaleString("es-CL")+" días de tu cartera: cada día se calculó con los datos que existían en ese momento y se comparó con lo que pasó un mes después. Resultado: "+skillTxt(cal)[0].toLowerCase()+" ("+(sk>=0?"+":"")+fmt(sk,1)+"% frente a usar siempre el promedio). Si las columnas \"Promedio dicho\" y \"Subió de verdad\" se parecen, el porcentaje es confiable.";}
+    $("cal-sum").textContent=skillTxt(cal)[0];
+    $("cal-note").textContent="Prueba fuera de muestra de la señal técnica sobre "+cal.n.toLocaleString("es-CL")+" días de tu cartera: cada día se calculó con los datos que existían en ese momento y se comparó con lo que pasó un mes después. Resultado: "+skillTxt(cal)[0].toLowerCase()+" ("+precTxt(cal,"el promedio")+"). "+(cal.conf>=MODEL.CONF_MIN?"Como pasa de 90%, el panel muestra la señal.":"Como no llega a 90%, el panel muestra el promedio histórico en vez de la señal.")+" Si las columnas \"Promedio dicho\" y \"Subió de verdad\" se parecen, el porcentaje es confiable.";}
   else $("cal").innerHTML='<tr><td colspan="5" class="muted">Se necesita más historial para medir la precisión.</td></tr>';
   // desglose
   var R=H["1m"].r,cur=MODEL.logit(R.pc),rows='<tr><td><strong>Tu cartera</strong></td><td>'+R.n+' días con la misma tendencia, RSI y volatilidad; subió en '+R.up+'. Promedio '+fmt(R.base*100,0)+'%.</td><td class="r">'+fmt(R.pc*100,0)+'%</td></tr>';
   R.parts.forEach(function(p){var before=MODEL.sigm(cur);cur+=p.lift;var d=(MODEL.sigm(cur)-before)*100;
     var lbl=p.f==="mes"?"Mes de "+MES[p.st]:p.f==="credito"?(p.st?"Crédito sano":"Crédito en estrés"):p.f==="amplitud"?(p.st?"Subida amplia":"Subida estrecha"):(p.st?"Chips lideran":"Chips rezagados");
     rows+='<tr><td class="muted">· '+FNAME[p.f]+'</td><td class="muted">'+lbl+' ('+p.n.toLocaleString("es-CL")+' días en el historial)</td><td class="r muted">'+(d>=0?"+":"−")+fmt(Math.abs(d),1)+' pts</td></tr>';});
-  $("contrib").innerHTML=rows+'<tr><td><strong>Resultado</strong></td><td>Probabilidad de subir en 1 mes</td><td class="r"><strong>'+fmt(R.p*100,0)+'%</strong></td></tr>';
+  $("contrib").innerHTML=rows+'<tr><td><strong>Señal técnica</strong></td><td>Probabilidad de subir en 1 mes según estos componentes</td><td class="r"><strong>'+fmt(R.pEstado*100,0)+'%</strong></td></tr>'+
+    '<tr><td><strong>Lo que muestra el panel</strong></td><td>'+(R.usaSenal?"La señal técnica: supera al promedio con "+fmt(R.calib.conf*100,0)+"% de confianza.":"El promedio histórico: la señal técnica no supera al promedio con 90% de confianza ("+(R.calib?fmt(R.calib.conf*100,0)+"%":"sin datos")+").")+'</td><td class="r"><strong>'+fmt(R.p*100,0)+'%</strong></td></tr>';
 }
 
 /* ---------- fuentes de datos (Supabase) ---------- */
@@ -349,7 +368,7 @@ function renderSalud(){
 
 /* ---------- registro semanal ---------- */
 var HECHO=[["","—"],["normal","Aporte normal"],["adelante","Adelanté el tramo"],["minimo","Aporte mínimo"],["nada","No aporté"]];
-var TONO={"Buena semana para adelantar":"t-good","Aporte normal":"t-na","Semana débil: aporte mínimo":"t-bad","Riesgo alto: aporte mínimo":"t-bad"};
+var TONO={"Buena semana para adelantar":"t-good","Aporte normal":"t-na","Semana débil: aporte mínimo":"t-bad","Riesgo alto: mantén tu aporte":"t-warn","Riesgo alto: aporte mínimo":"t-bad"};
 function fechaCorta(d){return new Date(d+"T12:00:00Z").toLocaleDateString("es-CL",{timeZone:"UTC",day:"numeric",month:"short",year:"numeric"});}
 // Cambio de la cartera n días hábiles después de la fecha (null si todavía no pasan)
 function despues(P,fecha,n){if(!P||!fecha)return null;var i=-1;for(var k=P.d.length-1;k>=0;k--)if(P.d[k]<=fecha){i=k;break;}if(i<0||i+n>=P.d.length)return null;return (P.c[i+n]/P.c[i]-1)*100;}
