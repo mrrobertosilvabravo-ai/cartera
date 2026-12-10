@@ -8,6 +8,7 @@
  * ===================================================================== */
 import { MODEL } from "./compartido/modelo.js";
 import { seriesConVivo, vivoAlCierre } from "./compartido/series.js";
+import { FONDOS, leerMonto, validarCapital, capitalHoy, repartirAporte, desvios } from "./compartido/capital.js";
 import { validarAjustes } from "./compartido/ajustes.js";
 import { SUPABASE_URL, SUPABASE_CLAVE } from "./config.js";
 
@@ -43,6 +44,7 @@ function etfOpen(e){var t=tzNow(e.zona);return t.wd&&t.min>=hm(e.abre)&&t.min<hm
 function toChile(e,x){var d=tzNow("America/Santiago").min-tzNow(e.zona).min,m=((hm(x)+d)%1440+1440)%1440;return ("0"+Math.floor(m/60)).slice(-2)+":"+("0"+m%60).slice(-2);}
 function bolsas(){var seen={},out=[];MIS_ETF.forEach(function(e){if(seen[e.bolsa])return;seen[e.bolsa]=1;out.push({n:e.bolsa==="LSE"?"Londres":e.bolsa==="XETR"?"Fráncfort":e.bolsa==="EEUU"?"Nueva York":e.bolsa,e:e,open:etfOpen(e),a:toChile(e,e.abre),c:toChile(e,e.cierra)});});return out;}
 var xtbLive=LS.get("xtb",{});
+var CAP=LS.get("capital",null),CAP_FALTA=false;   // última copia de tu capital en XTB (tabla "capital", script 3)
 /* ---------- datos (desde Supabase) ---------- */
 var INTRA=LS.get("intra",{});   // velas de 5 minutos (EE.UU.) para decidir el momento de compra dentro del día
 function intraSyms(){var o={};MIS_ETF.forEach(function(e){o[e.bolsa==="EEUU"?e.simbolo:e.ref]=+cfg.w[e.ref]||0;});return o;}
@@ -64,6 +66,8 @@ async function cargarDatos(){
   var es=q(await sb.from("estado").select("clave,valor").or("clave.in.(decision,revisado,decision_hora,decision_ts,creditos),clave.like.salud_*"));
   EST={};es.forEach(function(r){EST[r.clave]=r.valor;});LS.set("estado",EST);
   REG=q(await sb.from("decisiones").select("*").order("fecha",{ascending:false}).limit(104));LS.set("registro",REG);
+  var cp=await sb.from("capital").select("fecha,total,posiciones,precios").order("fecha",{ascending:false}).limit(1);
+  CAP_FALTA=!!cp.error;CAP=cp.error?null:(cp.data[0]||null);if(CAP)CAP.total=+CAP.total;LS.set("capital",CAP);
   ultimaCarga=Date.now();LS.set("ultimaCarga",ultimaCarga);cache.key="";
 }
 function alerta(){if(!EST.decision)return null;return {dec:EST.decision,hora:EST.revisado||EST.decision_hora||"",desde:EST.decision_hora||"",ts:+(EST.decision_ts||0)||null};}
@@ -226,8 +230,67 @@ function riskCard(r,title,conMargen){
     '<div class="row"><span class="chip '+vt+'"><span class="dot"></span>'+vol+'</span><span class="muted" style="font-size:12.5px">'+fmt(r.state.volAnual*100,0)+'% anualizada en 20 sesiones, más que el '+fmt(r.state.volPct*100,0)+'% de los días de tu historial</span></div>'+
     '<small class="muted">En tu historial ('+r.n.toLocaleString("es-CL")+' días) hubo una caída así en '+r.ev.toLocaleString("es-CL")+' · precisión: <span class="chip '+sk[1]+'">'+sk[0]+'</span>'+(usa?"":" · la recomendación no lo usa hasta que supere al promedio con 90% de confianza")+'</small></div>';
 }
+/* ---------- tu capital en XTB ---------- */
+// Precio de ahora de cada fondo: el ETF de XTB (QQQM y SMH en Nueva York, EIMI desde tu hoja de Google) y su referencia.
+function preciosAhora(){var o={};MIS_ETF.forEach(function(e){var x=e.bolsa==="EEUU"?live[e.simbolo]:xtbLive[e.simbolo],r=live[e.ref],h=hist[e.ref];
+  o[e.ref]={p:x?x.p:null,ref:r?r.p:h&&h.c.length?h.c[h.c.length-1]:null};});
+  if(live.USDCLP)o.USD={p:live.USDCLP.p};   // dólar en pesos (Twelve Data, cada 30 min)
+  return o;}
+function clp(v){return fmt(Math.round(v),0)+" CLP";}
+function capActual(){return CAP?capitalHoy(CAP,preciosAhora()):null;}
+var aporteTxt=null;
+function renderCapital(){
+  var el=$("capital");
+  if(CAP_FALTA){el.innerHTML='<p class="muted">Para guardar tu capital, corre una vez el script <code>supabase/sql/03_mi_capital.sql</code> en Supabase (SQL Editor) y recarga el panel.</p>';return;}
+  var c=capActual();
+  if(!c){el.innerHTML='<p class="muted" style="margin-top:0">Copia lo que muestra la app de XTB y el panel lo seguirá con los precios de cada fondo: cuánto tienes, tus pesos frente al objetivo y dónde poner el próximo aporte.</p><div class="row"><button id="cap-abrir">Copiar desde XTB</button></div>';
+    $("cap-abrir").onclick=abrirCapital;return;}
+  var d=desvios(c,cfg.w),fc=new Date(c.fecha),cuando=fc.getDate()+"/"+(fc.getMonth()+1)+" a las "+fc.toLocaleTimeString("es-CL",{hour:"2-digit",minute:"2-digit",hour12:false});
+  var filas=MIS_ETF.map(function(e){var f=c.fondos[e.ref],o=+cfg.w[e.ref],dv=d[e.ref],t=Math.abs(dv)<1?"t-na":dv<0?"t-warn":"t-na";
+    return '<tr><td><strong>'+esc(e.xtb)+'</strong><br><span class="muted">'+esc(e.nombre)+'</span></td><td class="r">'+clp(f.valor)+'</td>'+
+      '<td class="r '+(f.ganancia>=0?"up":"dn")+'">'+(f.ganancia>=0?"+":"")+fmt(Math.round(f.ganancia),0)+'<br><small>'+pct(f.gananciaPct,2)+'</small></td>'+
+      '<td><div class="row" style="justify-content:space-between;gap:6px"><span style="font-family:var(--mono)">'+fmt(f.peso,1)+'%</span><span class="chip '+t+'">'+(Math.abs(dv)<1?"en objetivo":(dv>0?"+":"−")+fmt(Math.abs(dv),1)+" pts")+'</span></div>'+
+      '<div class="cap-bar" title="Objetivo '+fmt(o,0)+'%"><i style="width:'+Math.min(100,f.peso)+'%"></i><b style="left:calc('+Math.min(100,o)+'% - 1px)"></b></div></td></tr>';}).join("");
+  if(c.efectivo>=1)filas+='<tr><td><strong>Efectivo</strong><br><span class="muted">sin invertir</span></td><td class="r">'+clp(c.efectivo)+'</td><td></td><td style="font-family:var(--mono)">'+fmt(c.efectivo/c.total*100,1)+'%</td></tr>';
+  var monto=aporteTxt!=null?leerMonto(aporteTxt):Math.round(c.efectivo);
+  el.innerHTML='<div class="cap-top"><span class="v">'+clp(c.total)+'</span><span class="chip '+(c.ganancia>=0?"t-good":"t-bad")+'">Beneficio '+(c.ganancia>=0?"+":"")+fmt(Math.round(c.ganancia),0)+' ('+pct(c.gananciaPct,2)+')</span>'+
+      '<span class="muted" style="font-size:13px">Copiado de XTB el '+cuando+(Math.abs(c.cambio)>=.005?' · desde entonces '+pct(c.cambio,1)+(c.dolar?' con los precios y el dólar de ahora':' con los precios de ahora (el dólar queda como ese día)'):'')+
+        (c.dolar?' · dólar $'+fmt(c.dolar.ahora,1)+(Math.abs(c.dolar.ahora/c.dolar.antes-1)>=.0005?' ('+pct((c.dolar.ahora/c.dolar.antes-1)*100,1)+')':''):'')+'</span></div>'+
+    '<div class="scroll" style="margin-top:10px"><table class="t" style="min-width:520px"><thead><tr><th>Fondo</th><th class="r">Valor</th><th class="r">Beneficio</th><th>Peso (raya: objetivo)</th></tr></thead><tbody>'+filas+'</tbody></table></div>'+
+    '<div class="cap-aporte"><label style="display:flex;gap:8px;align-items:center">Próximo aporte (CLP)<input id="cap-monto" inputmode="decimal" value="'+(monto>0?esc(String(monto)):"")+'"></label><span id="cap-reparto"></span></div>'+
+    '<div class="row" style="margin-top:12px"><button class="ghost" id="cap-abrir">Actualizar desde XTB</button></div>';
+  $("cap-abrir").onclick=abrirCapital;
+  $("cap-monto").oninput=function(){aporteTxt=this.value;repartoTxt(c);};
+  repartoTxt(c);
+}
+// Reparto del próximo aporte para acercarte a tus pesos sin vender.
+function repartoTxt(c){
+  var m=leerMonto($("cap-monto").value),out=$("cap-reparto");
+  if(!(m>0)){out.textContent="Escribe cuánto vas a invertir y te digo cómo repartirlo para acercarte a tus pesos.";out.className="muted";return;}
+  var v={};FONDOS.forEach(function(k){v[k]=c.fondos[k].valor;});var a=repartirAporte(v,cfg.w,m);
+  out.className="";out.innerHTML="Para acercarte a tus pesos: "+MIS_ETF.filter(function(e){return a[e.ref]>=1;}).map(function(e){return '<span class="chip t-good">'+esc(e.xtb)+" "+clp(a[e.ref])+"</span>";}).join(" ")+
+    (MIS_ETF.some(function(e){return a[e.ref]<1;})?' <span class="muted" style="font-size:13px">('+MIS_ETF.filter(function(e){return a[e.ref]<1;}).map(function(e){return e.xtb;}).join(" y ")+" ya está sobre su objetivo)</span>":"");
+}
+function abrirCapital(){
+  var f=$("cap-form"),c=CAP;f.hidden=false;$("cap-status").textContent="";
+  $("cap-total").value=c?String(c.total):"";FONDOS.forEach(function(k){var x=c&&c.posiciones[k];$("cap-v-"+k).value=x?String(x.valor):"";$("cap-g-"+k).value=x?String(x.ganancia):"";});
+  $("cap-total").focus();f.scrollIntoView({behavior:"smooth",block:"nearest"});
+}
+$("cap-cancelar").addEventListener("click",function(){$("cap-form").hidden=true;});
+$("cap-form").addEventListener("submit",async function(ev){
+  ev.preventDefault();var st=$("cap-status");st.style.color="";
+  var c={total:leerMonto($("cap-total").value),posiciones:{}};FONDOS.forEach(function(k){c.posiciones[k]={valor:leerMonto($("cap-v-"+k).value),ganancia:leerMonto($("cap-g-"+k).value)};});
+  var err=validarCapital(c);if(err.length){st.textContent=err.join(" ").replace(/QQQ/g,"QQQM").replace(/EEM/g,"EIMI");st.style.color="var(--bad)";return;}
+  st.textContent="Guardando…";
+  try{var fila={total:c.total,posiciones:c.posiciones,precios:preciosAhora()};
+    var r=q(await sb.from("capital").insert(fila).select("fecha,total,posiciones,precios"));
+    CAP=r[0];CAP.total=+CAP.total;LS.set("capital",CAP);aporteTxt=null;$("cap-form").hidden=true;render();}
+  catch(e){st.textContent="No se guardó: "+e.message;st.style.color="var(--bad)";}
+});
+
 function renderRisk(C){
   $("risk").innerHTML=riskCard(C.R5,"Caída de 3% o más en 1 semana")+riskCard(C.R21,"Caída de 5% o más en 1 mes",true);
+  var cap=capActual();if(cap&&C.R21)$("risk").lastElementChild.insertAdjacentHTML("beforeend",'<small class="muted" style="display:block;margin-top:6px">En tu capital, una caída de 5% son unos '+clp(cap.total*.05)+'.</small>');
   var r=C.R21;if(r){var dl=(r.p-r.base)*100;$("h-rk").textContent=fmt(r.p*100,0)+"%";$("m-rk").style.width=Math.min(100,r.p*200)+"%";$("b-rk").style.left="calc("+Math.min(100,r.base*200)+"% - 1px)";
     $("h-rk-b").textContent="Normal "+fmt(r.base*100,0)+"%"+(r.margen?" · en el margen":"");$("h-rk-b").title=r.margen?MODEL.margenRiesgo(r):"";
     var cb=r.calib;if(cb){$("cal-r").innerHTML=cb.bins.map(function(b){var said=b.sp/b.n,real=b.su/b.n;return '<tr><td>'+(b.hi===1?fmt(b.lo*100,0)+"% o más":fmt(b.lo*100,0)+"% a "+fmt(b.hi*100,0)+"%")+'</td><td class="r">'+b.n.toLocaleString("es-CL")+'</td><td class="r">'+fmt(said*100,0)+'%</td><td class="r">'+fmt(real*100,0)+'%</td><td><div class="calbar" style="width:'+Math.min(100,real*200)+'%;background:var(--bad)"></div></td></tr>';}).join("");
@@ -335,6 +398,7 @@ function render(){
   [["1w","h-1w","m-1w","b-1w"],["1m","h-1m","m-1m","b-1m"]].forEach(function(z){var r=H[z[0]];$(z[1]).textContent=fmt(r.p*100,0)+"%";$(z[2]).style.width=(r.p*100)+"%";$(z[3]).style.left="calc("+(r.base*100)+"% - 1px)";
     $(z[1]+"-b").textContent=r.usaSenal?"Normal "+fmt(r.base*100,0)+"% · señal técnica":"Promedio histórico";$(z[1]+"-b").title=r.usaSenal?"":"La señal técnica ("+fmt(r.r.pEstado*100,0)+"%) no supera al promedio con 90% de confianza, así que se muestra el promedio histórico.";});
   renderWhen(C,dec,evSoon,up);renderRisk(C);renderBT(C.BT);
+  if(!$("capital").contains(document.activeElement))renderCapital();
   // plazos
   $("hz-chart").innerHTML=hzChart(H);
   $("hz-rows").innerHTML=HZ.map(function(h){var r=H[h.k];if(!r)return '<tr><td>'+h.t+'</td><td colspan="7" class="muted">Sin datos suficientes</td></tr>';var big=!!h.y||h.d>=252,sk=skillTxt(r.cal),m=r.moves;

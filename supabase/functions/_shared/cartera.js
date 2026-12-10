@@ -15,6 +15,7 @@ import { MODEL } from './modelo.js';
 import { crearReloj, semanaISO } from './horario.js';
 import { seriesConVivo, vivoAlCierre, vivoDesdeVelas } from './series.js';
 import { AJUSTES_POR_DEFECTO, validarAjustes } from './ajustes.js';
+import { FONDOS, capitalHoy, desvios, repartirAporte } from './capital.js';
 
 export const CHILE = 'America/Santiago', NY = 'America/New_York';
 
@@ -224,6 +225,17 @@ export function crearCartera({ db, http, env, ahora = () => new Date(), log = co
     }
   }
 
+  // Dólar en pesos chilenos (Twelve Data, 1 crédito): para estimar tu capital en CLP.
+  async function descargarDolar() {
+    P.setProperty('dolar_t', String(R.ahora().getTime()));
+    const q = await td('quote', { symbol: 'USD/CLP' }, false, true);
+    if (!q || q.status === 'error') return;
+    const p = parseFloat(q.close); if (!isFinite(p) || p <= 0) return;
+    const pc = parseFloat(q.percent_change);
+    await db.guardarVivo([{ simbolo: 'USDCLP', p, pc: isFinite(pc) ? pc : null, fecha: String(q.datetime || R.hora(CHILE).date).slice(0, 10), fuente: 'twelve_cotizacion', moneda: 'CLP' }]);
+    cache.vivo = null;
+  }
+
   async function tareaPrecios() {
     const N = R.hora(NY), cl = R.hora(CHILE);
     const dias = await db.leerDiasHistorial();
@@ -239,6 +251,9 @@ export function crearCartera({ db, http, env, ahora = () => new Date(), log = co
     if (faltaA.length) plan.push([faltaA.length, () => descargarHistorial(faltaA)]);
     if (quiereVelas) plan.push([VELAS.length + COTIZAR.length, async () => { await descargarVelasYCotizacion(); if (trasCierre) P.setProperty('velas_cierre', N.date); }]);
     if (faltaB.length) plan.push([faltaB.length, () => descargarHistorial(faltaB)]);
+    // Dólar: cada 30 min con alguna de tus bolsas abierta, una vez tras el cierre de Nueva York y la primera vez.
+    const ultDolar = +P.getProperty('dolar_t') || 0;
+    if ((N.dow <= 5 && (MIS.some(etfAbierto) || trasCierre) && R.ahora().getTime() - ultDolar >= 29 * 60e3) || !ultDolar) plan.push([1, descargarDolar]);
     for (const [costo, f] of plan) if (costo <= libre) { libre -= costo; await f(); }
     // Con Nueva York cerrada y créditos libres en este minuto: completar la historia antigua (una vez).
     if (!eeuuAbierto() && libre > 0 && !faltaA.length) await historiaAntigua([...HIST_A, ...HIST_B], libre);
@@ -407,7 +422,15 @@ export function crearCartera({ db, http, env, ahora = () => new Date(), log = co
     const nombres = { QQQ: 'Nasdaq', EEM: 'Emergentes', SMH: 'Semis' };
     const D = MODEL.diagnose(MIS.map((e) => ({ name: nombres[e.ref] || e.nombre, w: e.peso, r: res[e.ref] })));
     const patron = [D.label, D.tone, D.summary + '\n- ' + D.reasons.join('\n- ')];
-    return { h, res, patron, dec: MODEL.decision(h['1w'], h['1m'], evSoon, riesgo), riesgo, chgEtf, fechaEtf, hoy: hoyEtf, todosHoy: MIS.every((e) => hoyEtf[e.ref]), chgCartera: wsum ? tot / wsum : 0, enVivo: Object.keys(vivoXTB).length > 0, S };
+    // Tu capital en XTB (última copia), estimado con los precios de ahora.
+    const copia = await db.leerCapital(), preciosAhora = {};
+    for (const e of MIS) {
+      const x = V[e.simbolo], rf = V[e.ref] || (H[e.ref] ? { p: H[e.ref].c[H[e.ref].c.length - 1] } : null);
+      preciosAhora[e.ref] = { p: x ? x.p : null, ref: rf ? rf.p : null };
+    }
+    if (V.USDCLP) preciosAhora.USD = { p: V.USDCLP.p };
+    const capital = copia ? capitalHoy(copia, preciosAhora) : null;
+    return { h, res, patron, dec: MODEL.decision(h['1w'], h['1m'], evSoon, riesgo), riesgo, capital, chgEtf, fechaEtf, hoy: hoyEtf, todosHoy: MIS.every((e) => hoyEtf[e.ref]), chgCartera: wsum ? tot / wsum : 0, enVivo: Object.keys(vivoXTB).length > 0, S };
   }
 
   /* ---------- momento de compra dentro del día (velas de 5 min) ---------- */
@@ -592,13 +615,26 @@ export function crearCartera({ db, http, env, ahora = () => new Date(), log = co
       const x = r.h[z[0]], m = x.moves;
       lineas.push(z[1] + ': sube ' + pc(x.p) + (x.usaSenal ? ' (promedio ' + pc(x.base) + ')' : ' (promedio histórico)') + ' · si sube ' + sg(m.up * 100) + ', si baja ' + sg(m.dn * 100));
     });
-    if (r.riesgo) lineas.push('Riesgo de caída de 5% o más en 1 mes: ' + pc(r.riesgo.p) + ' (normal ' + pc(r.riesgo.base) + ')' + (r.riesgo.margen ? '\n' + MODEL.margenRiesgo(r.riesgo) : ''));
+    if (r.riesgo) lineas.push('Riesgo de caída de 5% o más en 1 mes: ' + pc(r.riesgo.p) + ' (normal ' + pc(r.riesgo.base) + ')' + (r.capital ? ' · en tu capital, 5% son unos ' + clp(r.capital.total * .05) : '') + (r.riesgo.margen ? '\n' + MODEL.margenRiesgo(r.riesgo) : ''));
     lineas.push('Recomendación: ' + r.dec[0]);
+    if (r.capital) lineas.push(...lineasCapital(r.capital));
     lineas.push('Mercado: ' + r.patron[0]);
     if (r.todosHoy) lineas.push('Hoy: ' + MIS.map((e) => { const c = r.chgEtf[e.ref]; return e.xtb + ' ' + (c != null ? sg(c) : '–'); }).join(' · ') + ' · cartera ' + sg(r.chgCartera));
     else lineas.push('Último cambio de cada bolsa: ' + MIS.map((e) => { const c = r.chgEtf[e.ref], f = r.fechaEtf[e.ref]; return e.xtb + ' ' + (c != null ? sg(c) : '–') + (r.hoy[e.ref] ? ' (hoy)' : f ? ' (' + diaCorto(f) + ')' : ''); }).join(' · '));
     if (prox) { const d = dias(hoy, prox[0]); lineas.push('Próximo evento: ' + prox[1] + ' (' + (d === 0 ? 'hoy' : d === 1 ? 'mañana' : 'en ' + d + ' días') + ')'); }
     return lineas.join('\n');
+  }
+  // Tu capital en XTB: total estimado, pesos frente al objetivo y a qué fondo va primero el próximo aporte.
+  function lineasCapital(cap) {
+    const d = desvios(cap, AJ.pesos), nombre = (k) => (MIS.find((e) => e.ref === k) || { xtb: k }).xtb;
+    const copiado = R.formatDate(new Date(cap.fecha), CHILE, 'dd/MM HH:mm');
+    const falta = FONDOS.filter((k) => d[k] <= -1).sort((a, b) => d[a] - d[b]);
+    const g = (x) => (x >= 0 ? '+' : '-') + clp(Math.abs(x));
+    return [
+      'Tu capital en XTB: ' + clp(cap.total) + ' (estimado' + (cap.dolar ? ' con el dólar a $' + num1(cap.dolar.ahora) : '') + '; copiado el ' + copiado + ') · beneficio ' + g(cap.ganancia) + ' (' + sg(cap.gananciaPct) + ')',
+      'Pesos: ' + MIS.map((e) => e.xtb + ' ' + pctTxt(cap.fondos[e.ref].peso, 1) + ' (objetivo ' + AJ.pesos[e.ref] + ')').join(' · ') + (cap.efectivo >= 1 ? ' · efectivo ' + clp(cap.efectivo) : ''),
+      falta.length ? 'Tu próximo aporte: primero a ' + falta.map((k) => nombre(k) + ' (' + pctTxt(-d[k], 1).replace('%', '') + ' pts bajo su objetivo)').join(' y ') + '.' : 'Tus pesos están a menos de 1 punto de tu objetivo: reparte el aporte según tus pesos.',
+    ];
   }
   function horarios() {
     const vistos = {}, partes = [];
@@ -703,6 +739,9 @@ function significado(n) {
 function pronNum(e, re) { const x = (e[3] || []).filter((d) => re.test(d.t) && d.f)[0]; if (!x) return null; const v = parseFloat(x.f.replace(',', '.')); return isFinite(v) ? v : null; }
 // Valor del mes que está "meses" antes del último publicado, buscado por año y mes (no por posición:
 // si el BLS no publicó un mes, ese dato falta en vez de correr los demás). null si no existe.
+// Pesos chilenos sin decimales: 127.065 CLP
+function clp(x) { return String(Math.round(x)).replace(/\B(?=(\d{3})+(?!\d))/g, '.') + ' CLP'; }
+function num1(x) { const [e, d] = x.toFixed(1).split('.'); return e.replace(/\B(?=(\d{3})+(?!\d))/g, '.') + ',' + d; }
 function nivel(data, meses) {
   if (!data || !data.length) return null;
   let y = +data[0].year, m = +data[0].period.slice(1) - meses;

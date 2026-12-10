@@ -19,7 +19,7 @@ function respuesta(cuerpo, status = 200) {
 }
 
 // Escenario completo: reloj, base de datos y servicios simulados.
-function escenario(fechaIso, { db: inicial, datos = H, repetidos = null, blsSinMes = false } = {}) {
+function escenario(fechaIso, { db: inicial, datos = H, repetidos = null, blsSinMes = false, dolar = 1038.92 } = {}) {
   const reloj = { t: new Date(fechaIso) };
   const ahora = () => new Date(reloj.t);
   const db = crearDatosMemoria(inicial, ahora);
@@ -32,7 +32,8 @@ function escenario(fechaIso, { db: inicial, datos = H, repetidos = null, blsSinM
       if (fallas.twelve) return respuesta({ status: 'error', code: 500, message: 'servicio caído' });
       const syms = u.searchParams.get('symbol').split(','), out = {};
       for (const s of syms) {
-        if (u.pathname === '/quote') { const h = H[s]; out[s] = { symbol: s, close: String(h.c.at(-1) * 1.004), percent_change: '0.4', datetime: '2026-12-07' }; }
+        if (u.pathname === '/quote' && s === 'USD/CLP') out[s] = { symbol: s, close: String(dolar), percent_change: '0.38', datetime: '2026-12-07' };
+        else if (u.pathname === '/quote') { const h = H[s]; out[s] = { symbol: s, close: String(h.c.at(-1) * 1.004), percent_change: '0.4', datetime: '2026-12-07' }; }
         else if (u.searchParams.get('interval') === '1day') out[s] = diario(s, datos[s], u.searchParams, repetidos && repetidos[s]);
         else out[s] = { meta: { symbol: s }, values: V[s].t.map((t, i) => ({ datetime: t, close: String(V[s].c[i]) })), status: 'ok' };
       }
@@ -91,7 +92,8 @@ test('precios: baja el historial sin pasar de 8 créditos por minuto', async () 
   const E = escenario('2026-12-07T08:10:00Z');            // lunes 05:10 en Chile, Nueva York cerrada
   await E.correr('precios');
   assert.deepEqual(Object.keys(E.db.T.historial).sort(), [...HIST_A].sort());
-  assert.equal(E.creditos(), 7);
+  assert.equal(E.creditos(), 7 + 1, 'historial y el dólar');
+  assert.equal(E.db.T.vivo.USDCLP.p, 1038.92);
   assert.equal(Object.keys(E.db.T.velas).length, 0, 'las velas quedan para la próxima vuelta');
   assert.equal(E.db.T.eventos.dia, '2026-12-07');
 
@@ -100,13 +102,13 @@ test('precios: baja el historial sin pasar de 8 créditos por minuto', async () 
   assert.deepEqual(Object.keys(E.db.T.historial).sort(), [...HIST_A, ...HIST_B].sort());
   assert.deepEqual(Object.keys(E.db.T.velas).sort(), ['EEM', 'QQQM', 'SMH']);
   assert.ok(E.db.T.vivo.QQQ && E.db.T.vivo.QQQM && E.db.T.vivo.SMH, 'quedan los precios en vivo');
-  assert.equal(E.creditos(), 7 + 4 + 3 + 1, 'el crédito que sobra en el minuto va a la historia antigua');
+  assert.equal(E.creditos(), 8 + 4 + 3 + 1, 'el crédito que sobra en el minuto va a la historia antigua');
 
   // Historia antigua: un crédito por símbolo, sin pasar de 8 por minuto, y una sola vez.
   E.ir('2026-12-07T08:20:00Z'); await E.correr('precios');
-  assert.equal(E.creditos(), 15 + 8);
+  assert.equal(E.creditos(), 16 + 8);
   E.ir('2026-12-07T08:25:00Z'); await E.correr('precios');
-  assert.equal(E.creditos(), 15 + 8 + 1);
+  assert.equal(E.creditos(), 16 + 8 + 1);
   assert.equal(E.logs.filter((m) => /Twelve Data/.test(m)).length, 0, 'pedir fechas sin datos no es una falla');
   assert.equal(E.db.T.estado.salud_twelve?.valor?.n ?? 0, 0);
 
@@ -141,9 +143,11 @@ test('precios: con Nueva York abierta actualiza velas y cotización cada vuelta 
   const E = await conDatos('2026-12-07T15:00:00Z');        // 12:00 en Chile, 10:00 en Nueva York
   const c0 = E.creditos();
   await E.correr('precios');
-  assert.equal(E.creditos() - c0, 4);
-  await E.correr('senales');
-  assert.equal(E.creditos() - c0, 4 + 7, 'las señales de mercado son 7 créditos más');
+  assert.equal(E.creditos() - c0, 4 + 1, 'velas, cotización y el dólar (cada 30 min)');
+  E.ir('2026-12-07T15:05:00Z'); const c1 = E.creditos(); await E.correr('precios');
+  assert.equal(E.creditos() - c1, 4, 'el dólar no se repite antes de 30 min');
+  const c2 = E.creditos(); await E.correr('senales');
+  assert.equal(E.creditos() - c2, 7, 'las señales de mercado son 7 créditos más');
   assert.ok(E.db.T.vivo.HYG && E.db.T.vivo.EWY);
 });
 
@@ -242,7 +246,7 @@ test('resumen al cierre: incluye el estado de las fuentes y los créditos', asyn
   await E.correr('revisar');
   const r = E.telegram.find((m) => typeof m === 'string' && m.startsWith('Resumen del día'));
   assert.ok(r);
-  assert.match(r, /Todas las fuentes responden\. Créditos de Twelve Data hoy: 15 de 800\./);
+  assert.match(r, /Todas las fuentes responden\. Créditos de Twelve Data hoy: 16 de 800\./);
 });
 
 const textos = (E, inicio) => E.telegram.filter((m) => typeof m === 'string' && (!inicio || m.includes(inicio)));
@@ -355,6 +359,37 @@ test('serie con el último precio: un día repetido cuenta una vez y el precio d
   const H2 = { EEM: { d: ['2026-12-02', '2026-12-03', '2026-12-03', '2026-12-04'], c: [10, 11, 11, 12] } };
   assert.deepEqual(seriesConVivo(H2, { EEM: { p: 13, date: '2026-12-07' } }, ['EEM']).EEM, { d: ['2026-12-02', '2026-12-03', '2026-12-04', '2026-12-07'], c: [10, 11, 12, 13] });
   assert.deepEqual(seriesConVivo(H2, { EEM: { p: 12.5, date: '2026-12-04' } }, ['EEM']).EEM.c, [10, 11, 12.5]);
+});
+
+test('tu capital en XTB: total, pesos, próximo aporte y la caída en pesos', async () => {
+  const E = await conDatos('2026-12-07T15:01:00Z');
+  const V = E.db.T.vivo, precios = {};
+  for (const [k, x] of [['QQQ', 'QQQM'], ['EEM', 'EIMI'], ['SMH', 'SMH']]) precios[k] = { p: V[x] ? V[x].p : null, ref: V[k] ? V[k].p : null };
+  precios.USD = { p: V.USDCLP.p };
+  E.db.T.capital = [{ fecha: '2026-12-07T14:50:00Z', total: 127065.26, precios,
+    posiciones: { QQQ: { valor: 69776.56, ganancia: -2935.12 }, EEM: { valor: 32696.52, ganancia: -785.09 }, SMH: { valor: 22806.85, ganancia: -3614.80 } } }];
+  await E.correr('probar');
+  const m = textos(E, 'Prueba de alertas').at(-1);
+  assert.match(m, /Tu capital en XTB: 127\.065 CLP \(estimado con el dólar a \$1\.038,9; copiado el 07\/12 11:50\) · beneficio -7\.335 CLP \(-5,5%\)/);
+  assert.match(m, /Pesos: QQQM\.US 54,9% \(objetivo 55\) · EIMI\.UK 25,7% \(objetivo 25\) · SMH\.US 17,9% \(objetivo 20\) · efectivo 1\.785 CLP/);
+  assert.match(m, /Tu próximo aporte: primero a SMH\.US \(2,1 pts bajo su objetivo\)\./);
+  assert.match(m, /en tu capital, 5% son unos 6\.353 CLP/);
+});
+
+test('tu capital en XTB: sigue al dólar desde la copia', async () => {
+  const E = await conDatos('2026-12-07T15:01:00Z');
+  const V = E.db.T.vivo, precios = { USD: { p: 1000 } };
+  for (const [k, x] of [['QQQ', 'QQQM'], ['EEM', 'EIMI'], ['SMH', 'SMH']]) precios[k] = { p: V[x] ? V[x].p : null, ref: V[k] ? V[k].p : null };
+  E.db.T.capital = [{ fecha: '2026-12-07T14:50:00Z', total: 101000, precios,
+    posiciones: { QQQ: { valor: 55000, ganancia: 0 }, EEM: { valor: 25000, ganancia: 0 }, SMH: { valor: 20000, ganancia: 0 } } }];
+  await E.correr('probar');                                   // dólar de ahora: 1.038,92 (+3,9 %)
+  assert.match(textos(E, 'Prueba de alertas').at(-1), /Tu capital en XTB: 104\.892 CLP/);   // 100.000 × 1,03892 + 1.000 de efectivo
+});
+
+test('sin capital guardado, los mensajes no lo mencionan', async () => {
+  const E = await conDatos('2026-12-07T15:01:00Z');
+  await E.correr('probar');
+  assert.doesNotMatch(textos(E, 'Prueba de alertas').at(-1), /capital/);
 });
 
 test('respaldo semanal: manda el registro como archivo CSV', async () => {

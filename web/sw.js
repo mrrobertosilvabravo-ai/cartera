@@ -4,10 +4,10 @@
 // de la página y la usa solo si no hay internet. Con internet siempre se carga
 // la última versión publicada. Los datos sin conexión los guarda el propio
 // panel (lo último que leyó de Supabase).
-const CACHE = 'mi-cartera-v1';   // cámbialo (v2, v3…) si cambias la lista BASE
+const CACHE = 'mi-cartera-v2';   // cámbialo (v2, v3…) si cambias la lista BASE
 const BASE = [
   './', 'index.html', 'app.js', 'config.js', 'manifest.webmanifest',
-  'compartido/modelo.js', 'compartido/series.js', 'compartido/ajustes.js',
+  'compartido/modelo.js', 'compartido/series.js', 'compartido/ajustes.js', 'compartido/capital.js',
   'vendor/supabase-2.120.0.js', 'icons/icono-192.png',
 ];
 

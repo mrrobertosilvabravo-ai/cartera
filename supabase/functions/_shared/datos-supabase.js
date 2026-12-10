@@ -56,6 +56,13 @@ export function crearDatos(sb) {
     async guardarEventos(dia, lista) {
       revisar(await sb.from('eventos').upsert({ id: 1, dia, lista, actualizado: new Date().toISOString() }));
     },
+    // Última copia de tu capital en XTB (script 3). Sin la tabla o sin filas: null.
+    async leerCapital() {
+      const { data, error } = await sb.from('capital').select('fecha, total, posiciones, precios').order('fecha', { ascending: false }).limit(1);
+      if (error || !data || !data.length) return null;
+      const f = data[0];
+      return { fecha: f.fecha, total: +f.total, posiciones: f.posiciones, precios: f.precios };
+    },
     async registrarDecision(fila) {
       revisar(await sb.from('decisiones').upsert(fila, { onConflict: 'semana', ignoreDuplicates: true }));
     },

@@ -25,6 +25,7 @@ export function crearDatosMemoria(inicial = {}, ahora = () => new Date()) {
     async guardarVelas(s, v) { T.velas[s] = structuredClone(v); },
     async leerEventos() { return structuredClone(T.eventos); },
     async guardarEventos(dia, lista) { T.eventos = { dia, lista: structuredClone(lista) }; },
+    async leerCapital() { const c = (T.capital || []).slice().sort((a, b) => (a.fecha < b.fecha ? 1 : -1))[0]; return c ? structuredClone(c) : null; },
     async registrarDecision(f) { if (!T.decisiones[f.semana]) T.decisiones[f.semana] = structuredClone(f); },
     async leerDecisiones() { return Object.values(T.decisiones).sort((a, b) => (a.fecha < b.fecha ? -1 : 1)); },
   };

@@ -32,6 +32,8 @@ Hoja Google ─┘   (cada 5 y 15 min)     └─> base de datos ─> panel (Git
 - **Cada 15 min** (`revisar`): decisión del lunes, caídas fuertes del día, eventos y sus resultados. 15 minutos después del cierre de Nueva York: resumen con los "Cambios de hoy" (recomendación, diagnóstico y cruces de medias).
 - **Viernes** (`respaldo`): te manda por Telegram el registro semanal como archivo CSV (el plan gratuito de Supabase no hace copias de seguridad).
 
+**Tu capital en XTB:** XTB cerró su API en marzo de 2025, así que no se puede leer la cuenta automáticamente. En el panel, **Tu capital en XTB → Actualizar desde XTB**, copias el total y el valor y beneficio de cada fondo (app de XTB: Inversión → Vista general). Desde ahí, el panel y los mensajes lo estiman con el precio de cada fondo y el dólar en pesos (los tres fondos cotizan en dólares; el dólar se descarga de Twelve Data cada 30 minutos con tus bolsas abiertas) y muestran tus pesos frente al objetivo, cómo repartir el próximo aporte sin vender y cuánto es en pesos una caída de 5%. Conviene actualizarlo cada vez que aportes.
+
 El panel y las alertas usan el mismo modelo (`supabase/functions/_shared/modelo.js`) y la misma regla para combinar historial y precio en vivo (`series.js`), así que con los mismos datos dan la misma respuesta.
 
 ## Ponerlo en marcha (una vez, ~40 minutos)
@@ -108,6 +110,9 @@ Debe llegarte a Telegram "[Supabase] Prueba de alertas: todo funciona." con el r
 ### 9. Precio de EIMI (tu hoja de Google)
 Sigue las instrucciones al inicio de `google/precio-eimi.gs`: se agrega como archivo nuevo en tu proyecto de Apps Script actual, con dos propiedades del script (`CARTERA_URL` y `CLAVE_CARTERA`). Usa tu misma hoja de precios.
 
+### 9b. Tu capital (script 3)
+En **SQL Editor** → **New query**, pega `supabase/sql/03_mi_capital.sql` y presiona **Run**. Crea la tabla donde se guardan las copias de tu capital; solo tu cuenta la ve.
+
 ### 10. Abrir e instalar
 Abre `https://mrrobertosilvabravo-ai.github.io/NOMBRE-DEL-REPOSITORIO/` y entra con tu correo y contraseña.
 - **Chrome y Edge** (Android y computador): botón **Instalar**.
@@ -178,7 +183,7 @@ Para probar en el computador: `npm test` (pruebas) y `npm run panel` (panel en h
 
 ## Límites del plan gratuito
 - Supabase: 2 proyectos activos, 500 MB de base de datos (esto usa menos de 5 MB), 5 GB de transferencia al mes, sin copias de seguridad (por eso el respaldo del viernes).
-- Twelve Data: 800 créditos al día y 8 por minuto. El sistema usa unos 420 al día en total, sin importar cuántos dispositivos abran el panel (y una sola vez, unos 10 a 20 más para completar la historia desde 1999).
+- Twelve Data: 800 créditos al día y 8 por minuto. El sistema usa unos 445 al día en total (25 son del dólar), sin importar cuántos dispositivos abran el panel (y una sola vez, unos 10 a 20 más para completar la historia desde 1999).
 - Las funciones de Supabase tienen 2 segundos de procesador por llamada; cada revisión usa ~80 ms (~170 ms con la historia desde 1999).
 
 ## Pendiente
@@ -191,11 +196,13 @@ Para probar en el computador: `npm test` (pruebas) y `npm run panel` (panel en h
 supabase/
   sql/01_esquema_y_reglas.sql        tablas, validaciones y reglas de acceso
   sql/02_revisiones_programadas.sql  pg_cron: cada 5, 15 y 30 min
+  sql/03_mi_capital.sql              tu capital en XTB (copias desde la app)
   functions/cartera/index.ts         la función (recibe las llamadas)
   functions/_shared/
     modelo.js       modelo de probabilidad (lo comparten panel, función y pruebas)
     series.js       historial + precio en vivo
     ajustes.js      ajustes por defecto y validación
+    capital.js      tu capital: estimación con precios y reparto del aporte
     cartera.js      lógica de las alertas (antes Código.gs)
     horario.js      horas de cada bolsa con cambios de horario
     datos-supabase.js  lectura y escritura en la base de datos
@@ -207,6 +214,13 @@ herramientas/       preparar y mostrar el panel en el computador
 ```
 
 ## Avance
+
+### 10 de diciembre de 2026, tarde: tu capital en XTB
+- Script 3 (`03_mi_capital.sql`): tabla `capital`. Tu cuenta agrega copias y las lee; nadie las cambia ni las borra desde el panel (para corregir, se agrega otra). 19 pruebas nuevas de reglas de acceso (92 en total).
+- Panel: sección **Tu capital en XTB** con total estimado, beneficio, peso de cada fondo frente al objetivo, efectivo y reparto del próximo aporte; en la tarjeta de riesgo, cuánto es una caída de 5% en pesos.
+- Telegram: el resumen agrega tu capital, tus pesos y a qué fondo va primero el próximo aporte.
+- El dólar se actualiza solo: Twelve Data (USD/CLP) cada 30 minutos con alguna de tus bolsas abierta y una vez tras el cierre de Nueva York, ~25 créditos al día. Cada copia guarda el dólar de ese momento; el capital estimado se mueve con el precio de cada fondo y con el dólar.
+- Con lo que mostraba XTB a las 17:14: 127.065 CLP, beneficio −7.335 (−5,46%); SMH 2,1 puntos bajo su objetivo; con tu efectivo (1.785 CLP), el reparto es 1.713 a SMH y 72 a QQQM.
 
 ### 10 de diciembre de 2026 (mismo cambio, sin publicar todavía)
 - Sin cambios bruscos: recomendación, probabilidades, riesgo y diagnóstico solo con precios de cierre (panel y alertas); el resumen del cierre llega a las 18:16 (hora de Chile en diciembre), después de la última vela.

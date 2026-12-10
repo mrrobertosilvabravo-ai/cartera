@@ -61,6 +61,8 @@ select pruebas.falla('precios: fuente conocida', $q$insert into public.vivo (sim
 select pruebas.falla('eventos: una sola fila', $q$insert into public.eventos (id, dia, lista) values (2, 'x', '[]')$q$, 'check');
 select pruebas.falla('ajustes: una sola fila', $q$insert into public.ajustes (id) values (2)$q$, 'check');
 select pruebas.falla('decisiones: semana con formato AAAA-Sss', $q$insert into public.decisiones (semana, fecha, decision) values ('2026-49', '2026-11-30', 'x')$q$, 'check');
+select pruebas.ok('capital: se guarda una copia de XTB', $q$insert into public.capital (total, posiciones) values (127065.26, '{"QQQ": {"valor": 69776.56, "ganancia": -2935.12}, "EEM": {"valor": 32696.52, "ganancia": -785.09}, "SMH": {"valor": 22806.85, "ganancia": -3614.80}}')$q$);
+select pruebas.igual('capital: las funciones lo leen', 'select count(*)::text from public.capital', '1');
 reset role;
 
 -- Sin sesión (anon): nada.
@@ -73,6 +75,8 @@ select pruebas.falla('sin sesión no se ve el estado', 'select * from public.est
 select pruebas.falla('sin sesión no se cambian ajustes', $q$update public.ajustes set retorno_esperado = 9$q$, 'permission denied');
 select pruebas.falla('sin sesión no se ve el correo autorizado', 'select * from public.autorizados', 'permission denied');
 select pruebas.falla('sin sesión no se puede usar es_dueno', 'select privado.es_dueno()', 'permission denied');
+select pruebas.falla('sin sesión no se ve el capital', 'select * from public.capital', 'permission denied');
+select pruebas.falla('sin sesión no se anota capital', $q$insert into public.capital (total, posiciones) values (1, '{"QQQ": {"valor": 69776.56, "ganancia": -2935.12}, "EEM": {"valor": 32696.52, "ganancia": -785.09}, "SMH": {"valor": 22806.85, "ganancia": -3614.80}}')$q$, 'permission denied');
 reset role;
 
 -- Cuenta ajena (con sesión, pero no autorizada): no ve ni cambia nada.
@@ -90,6 +94,8 @@ select pruebas.igual('cuenta ajena: no cambia ajustes',
 select pruebas.igual('cuenta ajena: no marca decisiones',
   $q$with x as (update public.decisiones set hecho = 'nada' returning 1) select count(*)::text from x$q$, '0');
 select pruebas.igual('cuenta ajena: es_dueno es falso', 'select privado.es_dueno()::text', 'false');
+select pruebas.igual('cuenta ajena: capital vacío', 'select count(*)::text from public.capital', '0');
+select pruebas.falla('cuenta ajena: no anota capital', $q$insert into public.capital (total, posiciones) values (127065.26, '{"QQQ": {"valor": 69776.56, "ganancia": -2935.12}, "EEM": {"valor": 32696.52, "ganancia": -785.09}, "SMH": {"valor": 22806.85, "ganancia": -3614.80}}')$q$, 'row-level security');
 select pruebas.falla('cuenta ajena: no puede autorizarse a sí misma', $q$insert into public.autorizados values ('intruso@ejemplo.cl')$q$, 'permission denied');
 reset role;
 
@@ -137,6 +143,20 @@ select pruebas.falla('dueño: no cambia el historial', $q$update public.historia
 select pruebas.falla('dueño: no borra el historial', $q$delete from public.historial$q$, 'permission denied');
 select pruebas.falla('dueño: no cambia el estado de las alertas', $q$update public.estado set valor = '"x"'$q$, 'permission denied');
 select pruebas.falla('dueño: no escribe eventos', $q$update public.eventos set lista = '[]'$q$, 'permission denied');
+
+select pruebas.igual('dueño: ve su capital', 'select count(*)::text from public.capital', '1');
+select pruebas.ok('dueño: anota su capital', $q$insert into public.capital (total, posiciones, precios) values (130000, '{"QQQ": {"valor": 69776.56, "ganancia": -2935.12}, "EEM": {"valor": 32696.52, "ganancia": -785.09}, "SMH": {"valor": 22806.85, "ganancia": -3614.80}}', '{"QQQ": {"p": 261.47}}')$q$);
+select pruebas.igual('dueño: la fecha la pone la base', $q$select (max(fecha) > now() - interval '1 minute')::text from public.capital$q$, 'true');
+select pruebas.falla('dueño: no elige la fecha', $q$insert into public.capital (fecha, total, posiciones) values ('2020-01-01', 130000, '{"QQQ": {"valor": 69776.56, "ganancia": -2935.12}, "EEM": {"valor": 32696.52, "ganancia": -785.09}, "SMH": {"valor": 22806.85, "ganancia": -3614.80}}')$q$, 'permission denied');
+select pruebas.falla('capital: ETF desconocido', $q$insert into public.capital (total, posiciones) values (1000, '{"QQQ": {"valor": 1, "ganancia": 0}, "VTI": {"valor": 1, "ganancia": 0}, "SMH": {"valor": 1, "ganancia": 0}}')$q$, 'check');
+select pruebas.falla('capital: falta un fondo', $q$insert into public.capital (total, posiciones) values (1000, '{"QQQ": {"valor": 1, "ganancia": 0}, "SMH": {"valor": 1, "ganancia": 0}}')$q$, 'check');
+select pruebas.falla('capital: valor como texto', $q$insert into public.capital (total, posiciones) values (1000, '{"QQQ": {"valor": "1", "ganancia": 0}, "EEM": {"valor": 1, "ganancia": 0}, "SMH": {"valor": 1, "ganancia": 0}}')$q$, 'check');
+select pruebas.falla('capital: valor negativo', $q$insert into public.capital (total, posiciones) values (1000, '{"QQQ": {"valor": -1, "ganancia": -2}, "EEM": {"valor": 1, "ganancia": 0}, "SMH": {"valor": 1, "ganancia": 0}}')$q$, 'check');
+select pruebas.falla('capital: beneficio mayor que el valor', $q$insert into public.capital (total, posiciones) values (1000, '{"QQQ": {"valor": 10, "ganancia": 11}, "EEM": {"valor": 1, "ganancia": 0}, "SMH": {"valor": 1, "ganancia": 0}}')$q$, 'check');
+select pruebas.falla('capital: los fondos suman más que el total', $q$insert into public.capital (total, posiciones) values (100000, '{"QQQ": {"valor": 69776.56, "ganancia": -2935.12}, "EEM": {"valor": 32696.52, "ganancia": -785.09}, "SMH": {"valor": 22806.85, "ganancia": -3614.80}}')$q$, 'check');
+select pruebas.falla('capital: total cero', $q$insert into public.capital (total, posiciones) values (0, '{"QQQ": {"valor": 0, "ganancia": 0}, "EEM": {"valor": 0, "ganancia": 0}, "SMH": {"valor": 0, "ganancia": 0}}')$q$, 'check');
+select pruebas.falla('dueño: no cambia una copia guardada', $q$update public.capital set total = 1$q$, 'permission denied');
+select pruebas.falla('dueño: no borra su capital', $q$delete from public.capital$q$, 'permission denied');
 reset role;
 
 do $$ begin raise notice '% pruebas de reglas de acceso: todas pasaron', currval('pruebas.n'); end $$;
